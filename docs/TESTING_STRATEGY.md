@@ -4,6 +4,8 @@ The Phase 1 workflow calls scripts/verify.py for isolated builds, tests, TLS and
 
 ## Test layers
 
+Phase 1 audit checks use synthetic host, version, connection and error markers in the backend and dashboard tests. Verify that the public response body contains only status, the rendered page omits diagnostic values, and the ingress does not identify the serving stack. A trailing slash must never redirect to an absolute URL. The audit and verification scripts compare Node pins, inspect Compose profiles, detect local image references and check the database-only access route. Full-history and tracked-file Gitleaks checks run on every push and pull request.
+
 Phase 1 adds GitHub Actions on pushes and pull requests for backend and frontend lint, types, Pytest, Vitest and clean builds. Add each phase's automated checks as it lands. Distinguish local reproductions from hosted CI runs. Verify the target is the private GitHub repository before pushing. Require a successful hosted run for the reviewed commit SHA, inspect required jobs for skips or failures and capture the run URL. Check that no deployment or public release step runs.
 
 | Layer | Harness | Key assertions |

@@ -46,9 +46,15 @@ python scripts/verify.py
 
 The local command and CI use the same isolated project with random credentials and an ephemeral port. The command builds from locked dependencies, runs lint, typing, tests and HTTPS checks, rehearses migration downgrade and upgrade, stops and restores both stores in turn and removes its temporary stack and volumes. It does not stop the development services.
 
+The `recovery-worker` service is a disabled Phase 1 declaration. Compose omits it by default, the recovery profile sets its scale to zero and its command refuses to run. It has no credentials or network access. Recovery logic remains scheduled for Phase 6.
+
+### Audit the source and history
+
+From a full clone with [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1) on PATH, run `python scripts/audit.py`. Alternatively pass `--gitleaks` and the executable path. The script checks the project, package, Docker and workflow Node pins, documentation image paths and the access readiness route. It scans the current contents of tracked files and Git history reachable from all local refs with redaction enabled. CI fetches full history and verifies the scanner checksum. A clean scan cannot rule out every possible credential.
+
 ## Work on individual components
 
-The pinned containers need no system-wide Node or database installation. For host development use the version in .node-version, Python 3.12 and uv 0.14.0. The following commands assume the development stack is running for the Vite proxy.
+The pinned containers need no system-wide Node or database installation. For host development use Node 26.15.1 as specified in .node-version, Python 3.12 and uv 0.14.0. Check `node --version` in the active shell before running npm. The following commands assume the development stack is running for the Vite proxy.
 
 ```sh
 cd apps/backend

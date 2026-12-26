@@ -2,9 +2,9 @@ export const probes = [
   { label: 'API process', path: '/health/live', expected: 'alive',
     detail: 'Can the API respond to requests?' },
   { label: 'Gateway readiness', path: '/health/ready', expected: 'ready',
-    detail: 'Checks the database schema and Redis connection.' },
+    detail: 'Checks data storage and cache availability.' },
   { label: 'Access readiness', path: '/health/ready/access', expected: 'ready',
-    detail: 'Checks the database schema independently of Redis.' },
+    detail: 'Checks data storage independently of the cache.' },
 ] as const
 
 type Probe = (typeof probes)[number]

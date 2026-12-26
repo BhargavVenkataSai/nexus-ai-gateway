@@ -12,11 +12,21 @@ jobs:
     name: Lint, types, tests, builds and service recovery
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      NEXUS_NODE_VERSION: "26.15.1"
     steps:
       - name: Check out the reviewed commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Audit contracts, tracked files and full Git history
+        run: |
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$archive"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          python3 scripts/audit.py --gitleaks "$RUNNER_TEMP/gitleaks"
       - name: Verify clean builds, PostgreSQL migrations, Redis and HTTPS ingress
         run: python3 scripts/verify.py
       - name: Record the verified revision

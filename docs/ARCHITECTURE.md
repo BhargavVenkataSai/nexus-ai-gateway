@@ -20,7 +20,7 @@ Application teams use one project key to discover permitted models and submit te
 
 ## Deployment and trust boundaries
 
-One deployable Python application owns both management and inference. Each process has its own connection pools and concurrency caps. PostgreSQL and Redis coordinate replicas. A dedicated Compose worker uses the backend image to scan for expired holds and pending token settlements every minute. Phase 1 defines its process boundary and Phase 6 activates the [recovery command and adjustment CLI](DATABASE_DESIGN.md). No separate message broker is proposed.
+One deployable Python application owns both management and inference. Each process has its own connection pools and concurrency caps. PostgreSQL and Redis coordinate replicas. Phase 1 declares recovery-worker behind a disabled Compose profile at zero scale. It has no access to credentials or networks. Phase 6 will implement the [recovery command and adjustment CLI](DATABASE_DESIGN.md) and enable one-minute scans for expired holds and pending settlements. No separate message broker is proposed.
 
 ```mermaid
 flowchart LR

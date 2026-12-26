@@ -93,7 +93,7 @@ Index requests on (org_id, started_at DESC, id DESC), also by project, key and s
 
 ## Recovery and manual reconciliation
 
-Phase 1 documents the future worker contract only. No worker service starts yet. Use the backend image with restart on failure, a one-minute interval, a last-success timestamp and a health failure after three missed scans. Phase 6 enables the Compose worker running `python -m app.usage.recover --interval-seconds 60`. An external scheduler may instead invoke `python -m app.usage.recover --once` each minute. Use one scheduling mode. Process bounded batches, lock candidate requests with SKIP LOCKED before attempts, recheck eligibility and commit before Redis calls. Retry pending token work after a restart. Monitor last successful scan, backlog age, failures and expired leases.
+Phase 1 declares a disabled recovery-worker with zero replicas and a guard against accidental execution. Phase 6 will supply the backend command, credentials, network, restart on failure, a one-minute interval, a last-success timestamp and a health failure after three missed scans. The proposed Compose worker runs `python -m app.usage.recover --interval-seconds 60`. An external scheduler may instead invoke `python -m app.usage.recover --once` each minute. Use one scheduling mode. Process bounded batches, lock candidate requests with SKIP LOCKED before attempts, recheck eligibility and commit before Redis calls. Retry pending token work after a restart. Monitor last successful scan, backlog age, failures and expired leases.
 
 For a verified correction, a privileged operator runs the planned CLI from the backend environment. This synthetic example proposes absolute totals.
 

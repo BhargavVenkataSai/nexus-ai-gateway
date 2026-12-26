@@ -53,17 +53,56 @@ async def test_readiness(database: bool, redis: bool, monkeypatch: pytest.Monkey
 
 
 @pytest.mark.anyio
-async def test_failure_is_sanitized(monkeypatch: pytest.MonkeyPatch) -> None:
-    probes = Probes(
-        AsyncMock(return_value=True),
-        AsyncMock(side_effect=RedisConnectionError("secret-host")),
-        0.1,
-    )
+@pytest.mark.parametrize(
+    ("store", "error", "expected"),
+    [
+        ("database", OSError, 503),
+        ("redis", RedisConnectionError, 503),
+        ("database", RuntimeError, 500),
+    ],
+)
+async def test_health_disclosure(
+    store: str,
+    error: type[Exception],
+    expected: int,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    markers = ("audit.invalid", "99.88.77", "postgresql://audit.invalid/db", "raw-driver-error")
+    db, cache = AsyncMock(return_value=True), AsyncMock(return_value=True)
+    failing = db if store == "database" else cache
+    failing.side_effect = error(" ".join(markers))
+    probes = Probes(db, cache, 0.1)
     monkeypatch.setattr(app.state, "probes", probes, raising=False)
     async with client_for_app() as client:
-        response = await client.get("/health/ready")
-    assert response.status_code == 503
-    assert response.json() == {"status": "unavailable"}
+        for path, code in (
+            ("/health/live", 200),
+            ("/health/ready/access", expected if store == "database" else 200),
+            ("/health/ready", expected),
+        ):
+            response = await client.get(path, headers={"Host": "audit.invalid"})
+            assert response.status_code == code
+            status = {
+                200: "alive" if path.endswith("/live") else "ready",
+                503: "unavailable",
+                500: "error",
+            }[code]
+            assert response.json() == {"status": status}
+            assert not {"server", "via", "location", "x-powered-by"}.intersection(response.headers)
+            for marker in markers:
+                assert marker not in str(response.headers)
+                assert marker not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_health_paths_do_not_redirect_or_reflect_host() -> None:
+    async with client_for_app() as client:
+        for path in ("/health/live/", "/health/ready/", "/health/ready/access/"):
+            response = await client.get(path, headers={"Host": "audit.invalid"})
+            assert response.status_code == 404
+            assert "location" not in response.headers
+            assert "audit.invalid" not in response.text
 
 
 def test_slow_store_times_out() -> None:

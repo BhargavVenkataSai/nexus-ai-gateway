@@ -86,6 +86,15 @@ services:
       retries: 12
     networks: [edge]
 
+  # Phase 1 reserves the process boundary. No credentials or worker code until Phase 6.
+  recovery-worker:
+    profiles: [recovery]
+    scale: 0
+    build: ./apps/backend
+    network_mode: none
+    command: ["python", "-c", "raise SystemExit('Recovery is disabled until Phase 6')"]
+    restart: "no"
+
   backend-checks:
     profiles: [checks]
     build:

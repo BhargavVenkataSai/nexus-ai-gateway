@@ -49,3 +49,22 @@ test('network and invalid responses cannot show a green state', async () => {
   showPage()
   expect(await screen.findByText('Gateway unreachable')).toBeTruthy()
 })
+
+test('dashboard never renders diagnostic fields, rejected errors or connection details', async () => {
+  const fields = {
+    host: 'audit.invalid', version: '99.88.77',
+    dsn: 'postgresql://audit.invalid/db', error: 'raw-driver-error',
+  }
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ status: 'alive', ...fields }))
+    .mockResolvedValueOnce(Response.json({ status: 'unavailable', ...fields }, { status: 503 }))
+    .mockRejectedValueOnce(new Error(Object.values(fields).join(' '))))
+  showPage()
+  await screen.findByText('Service disruption')
+  for (const status of ['Healthy', 'Unavailable', 'Unreachable']) {
+    expect(screen.getByText(status)).toBeTruthy()
+  }
+  for (const marker of Object.values(fields)) {
+    expect(document.body.innerHTML).not.toContain(marker)
+  }
+})
