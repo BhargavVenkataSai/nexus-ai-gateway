@@ -1,0 +1,33 @@
+# Interview preparation
+
+## Phase 0 walkthrough
+
+Separate the working foundation from the planned gateway. For Phase 1, explain why general readiness should return 503 during a Redis outage while liveness and database-only readiness remain 200. Point to scripts/verify.py for the reproducible outage rehearsal. Use the [architecture](ARCHITECTURE.md) to draw the request path, the [schema](DATABASE_DESIGN.md) to explain transaction boundaries and the [test strategy](TESTING_STRATEGY.md) to define evidence.
+
+**Why start with one application?** Admission involves identity, policy and funds. Keeping them within one codebase makes changes easier to test and lets the ledger use local transactions. The first scaling question is whether inference saturation harms management latency. Measure that before introducing a service boundary.
+
+**What happens if the upstream provider finishes but the gateway loses its response?** The attempt may be billable. Keep an unresolved hold, record uncertainty and reconcile later. Deduplicated database writes protect local balances. They cannot guarantee that an external provider executed only once. Explain how a late report corrects the original period and how the CLI rejects a stale manual revision.
+
+**When can the gateway switch providers?** Only for an explicitly permitted route, compatible candidate and eligible failure while time, quota and funds remain. A client that has received stream headers gets a terminal failure if that stream breaks. Replacing the remainder would join unrelated generations.
+
+**Why disable automatic client retries?** The gateway may already have retried or switched providers. A final response header can stop supported SDKs from replaying that HTTP error. A client timeout may occur before any headers arrive. Disable automatic client retries and explain the remaining risk of deliberate resubmission.
+
+## Questions for later phases
+
+Use these as design prompts. Add actual evidence, source locations and encountered defects as each phase lands.
+
+| Phase | Interview question | Points to explain | Demonstration to prepare |
+| --- | --- | --- | --- |
+| 1 | How can CI verify the code being reviewed? | Private remote, push trigger and required hosted jobs | Compare the reviewed commit SHA with the passing Actions run. |
+| 2 | How can an administrator revoke a key after the JWT expires during a Redis outage? | Independent access readiness, PostgreSQL rotation, CSRF, replay detection and fresh permissions | Refresh after ten minutes, list personal sessions, revoke the key and verify login stays blocked. |
+| 3 | Why handle the two kinds of keys differently? | One-time reveal, digest verification, reversible encryption and key rotation | Show redacted metadata and revocation without displaying a real secret. |
+| 4 | Why use separate JSON and first-token timers? | Complete response versus initial progress, per-model overrides, pinned requests and total time | Compare a stalled JSON attempt with a slow model that has an override. |
+| 5 | How do replicas avoid a recovery stampede? | Shared state, leased HALF_OPEN probe, generation checks and retry limits | Race workers after recovery timeout. |
+| 6 | How can late evidence correct a settled attempt? | Signed ledger deltas, original periods, token refund revisions and stale evidence | Run recovery, deliver a real result twice and verify both balances. |
+| 7 | Why might one completion inflate request counts? | One-to-many joins, aggregate grain and scoped query keys | Compare one request with two attempts to the chart. |
+| 8 | What makes a streamed comparison tricky? | Partial frames, independent abort signals, terminal markers and separate costs | Cancel one side while the second finishes. |
+| 9 | Why avoid a request ID metric label? | Unbounded cardinality, sensitive metadata and correlation through traces | Follow one failed attempt from dashboard to sanitized detail. |
+| 10 | What does a mock benchmark establish? | Controlled latency, load mix, saturation, percentiles and limits of inference | Explain the methodology before showing measurements. |
+| 11 | How do you know a backup is usable? | Restore isolation, migration version, credential recovery and revocation safety | Report a rehearsed recovery with observed time and data loss. |
+
+In a portfolio walkthrough, clearly distinguish simulated provider behavior, tested application behavior and any unverified live integration. Replace forecasts with measurements only after running the relevant checks.

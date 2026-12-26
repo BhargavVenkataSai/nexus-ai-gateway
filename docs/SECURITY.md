@@ -1,0 +1,65 @@
+# Security design and threat model
+
+Phase 1 uses loopback TLS, a private data network, a restricted API database identity, generated local credentials, safe response envelopes and non-root application containers. The remaining authentication, authorization and business controls below are planned. No full security assessment has been performed. Protected assets include user identities, organization membership, prompt content, provider credentials, key material, billing integrity and operational data. Treat clients, browser input, provider output and forwarded headers as untrusted.
+
+## Authorization matrix
+
+Default deny. Authorize the action on the server, load the resource in the verified organization and project, and check mutable status at use time. Organization roles initially cover every project in that organization. Project keys have narrower permissions. Project-specific human roles would require additional grants.
+
+| Action | Owner | Administrator | Developer | Viewer |
+| --- | --- | --- | --- | --- |
+| Read organization, projects, enabled models, usage, health and sanitized request logs | Yes | Yes | Yes | Yes |
+| Run playground | Yes | Yes | Yes | No |
+| View safe key metadata and create, edit or revoke keys | Yes | Yes | No | No |
+| Manage projects, providers, prices, limits, budgets and routes | Yes | Yes | No | No |
+| View audit trail and member directory | Yes | Yes | No | No |
+| Invite or manage developers and viewers | Yes | Yes | No | No |
+| Grant, remove or change owners and administrators | Yes | No | No | No |
+| Change organization identity or transfer ownership | Yes | No | No | No |
+
+No role can read back a stored provider credential. Administrators cannot promote themselves. Lock the organization and re-evaluate both actor and target on membership changes and invitation redemption. Require at least one active owner after every transaction. Recheck inviter authority at redemption. Use generic 404 for hidden resources. Include negative tests for nested IDs, exports, search, counts, caches, stream access and direct API calls.
+
+## Authentication lifecycle
+
+- Verify email before issuing usable sessions. Use single-use high-entropy address-bound challenges via a delivery adapter. Propose a loopback-only test inbox in development, no tokens in logs. Invite and reset links use a client-side fragment exchanged in a POST body, cleared from history immediately. Use a fixed trusted application origin. No third-party scripts on redemption pages.
+- Hash passwords with Argon2id via a maintained library with generated salts. Start at least at 19 MiB, two iterations and parallelism one, benchmark and increase within operational bounds. Run hashing outside the event loop with bounded workers. Limit sign-in, registration, verification, invitation and reset by trusted client address and opaque account identifier. Return generic failures and use comparable work for unknown accounts. See [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) and [recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html).
+- Propose ten-minute JWT access tokens held in memory with sub, sid, session version, iss, aud, iat, exp and jti. Enforce one configured algorithm, trusted key selection, signature, purpose, issuer, audience and time validation. Read current session revocation and membership for protected actions. No authoritative roles from stale token claims. See [JWT best practices](https://www.rfc-editor.org/rfc/rfc8725.html).
+- Use an opaque random refresh value in a host-only `__Host-nexus-refresh` cookie with Secure, HttpOnly, SameSite=Strict and Path=/. Proposed absolute lifetime 14 days. Persist only digests and family lineage. Lock the family on exchange and consume the predecessor and insert its successor atomically. Reuse revokes the family in a committed transaction. Coordinate browser tabs to avoid accidental concurrent refresh. Logout revokes the session, resets invalidate all sessions and remove the cookie. A lost rotation response can require sign-in again. See [RFC 9700 section 4.14](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14).
+- Require exact trusted Origin and a non-simple custom header such as X-Nexus-CSRF on browser authentication mutations, including login, refresh and logout. Reject missing origins and simple form posts. No cookie authentication on other endpoints. Prefer same origin including local TLS. Disable CORS by default, with exact development origins only if required. Never combine credentials with wildcard origins. See [OWASP CSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).
+
+### Redis outage boundary
+
+Route refresh, logout, personal session discovery and explicit revocations through the PostgreSQL-only access readiness path. Keep ingress limits and exact Origin and CSRF checks on refresh and logout. Login, registration, verification, password recovery, invitation issuance and generation stay blocked while Redis is unavailable.
+
+Refresh uses PostgreSQL for rate limits in both normal and degraded operation. Atomically count attempts per trusted address and recognized family in bounded windows. Commit throttling independently of unsuccessful authentication. Do not require an unexpired access JWT. Lock the user and session family in a consistent order, verify account status, session version, fixed expiry, revocation and digest lineage, then consume and rotate in one transaction. Commit replay revocation before returning 401. Issue credentials only after successful commit. Never extend the 14-day family lifetime. Preserve browser coordination and the ordinary CSRF requirements throughout an outage.
+
+For `GET /api/v1/me/sessions` and deletion, scope every query and cursor to the verified user. An organization role cannot grant access to another user's families. Expose only the stable family ID, timestamps and current-session flag. IDs do not establish authentication. See [OWASP session guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#simultaneous-session-logons).
+
+For session, key, membership and invitation revocation, validate the current bearer, scope and relevant role from PostgreSQL and commit the change with its audit record. A refreshed JWT cannot restore removed privileges. A database failure returns 503. Clearing a local cookie alone cannot confirm server revocation.
+
+## Secrets and trust boundaries
+
+| Threat | Preventive control | Detection or recovery |
+| --- | --- | --- |
+| Stolen gateway key | Generate 256 random secret bits, public prefix and versioned keyed digest with a dedicated server secret. Constant-time verification. Scope to project, operations and optional models. No-store response once. | Audit issue and revoke, show last use, rotate by overlapping short-lived keys, reject archived projects and expired keys. |
+| Database disclosure | Encrypt recoverable provider credentials with an established authenticated encryption library, random nonce, key version and organization/configuration binding. Keep keys outside PostgreSQL. | Rewrap under a rotated key, test restore with authorized key access, invalidate compromised provider credentials. |
+| Cross-tenant exposure or SQL injection | Bound SQL, mandatory tenant repositories, composite foreign keys, fresh membership checks and cache partitioning. No unchecked mass assignment. | Two-tenant tests include a user with different roles in both. Investigate denied actions using safe metadata. |
+| SSRF or credential forwarding | Fixed HTTPS vendor endpoints, TLS verification, redirects and implicit HTTP proxy settings disabled. Operator-only approved Ollama destination on isolated network. No caller URLs, arbitrary headers or untrusted discovery destinations. | Restrict egress at network layer, block metadata and unauthorized private ranges, test redirects and destination mismatch. See [OWASP SSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html). |
+| XSS or scriptable model output | Render text as text. No raw HTML or automatic tool execution. Restrict CSP, frame ancestors and referrers, set nosniff and HSTS on deployed HTTPS. | Browser tests render hostile text inertly and verify sensitive responses are never cached. |
+| Prompt or credential leakage | Allowlist fields across HTTP errors, traces, SQL logs, metrics, proxy logs and audits. Disable body, header, URL query and exception-local capture. Disable completion caching. | Inject synthetic canaries into secrets and messages and assert absence across sinks, including failures. |
+| Excessive cost or resource starvation | Admission before dispatch, input caps, bounded output bytes, per-provider and worker concurrency, queue deadlines, pool limits, retry budget and both spend caps. | Track active requests, rejection reason, open holds and recovery lag. Stop new metered work on dependency failure. |
+| Untrusted configuration or supply chain | Validate production secrets at startup. Separate runtime, migration and monitoring privileges. Pin tested dependencies and images, scan dependencies, repository secrets and builds. | Block releases on unresolved critical findings. Restrict credentials available to CI and untrusted pull requests. |
+
+Use separate secrets for access signing, key verification, database connections and provider encryption. Local .env files stay ignored. The future .env.example contains names and safe placeholders only. Production secrets come from deployment injection or a managed store. An app process authorized to decrypt remains a sensitive trust boundary.
+
+Before Phase 1 pushes, verify the GitHub owner, repository and private visibility, then inspect outgoing history for secrets. Limit workflow token permissions to those required by each check, following [GitHub token guidance](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token). Keep CI free of deployment credentials, publishing permissions and live provider keys. Private source control and CI do not authorize deployment or public releases.
+
+## Audit and incident handling
+
+Write membership, project, key, provider, price, routing, limit and budget changes with actor, scope, timestamp, correlation ID, action and safe changed-field names in the same transaction. Restrict updates and deletion of audit records to retention administration. Alert on repeated failed authentication, abnormal revocations, depleted budgets and recovery backlog. On suspected exposure, disable affected configurations, revoke sessions and keys, preserve redacted evidence, rotate upstream secrets and verify access before re-enabling.
+
+Restrict the [usage adjustment CLI](DATABASE_DESIGN.md) to authenticated operations personnel with a separate scoped grant. A dashboard role alone cannot adjust financial history. Bind the operator to a trusted runtime identity, enforce org ownership and compare the expected ledger revision. Use opaque evidence references. Audit corrections in the posting transaction. The scheduled worker can settle and retry outstanding work but cannot grant itself manual adjustment privileges.
+
+Production and demo images must exclude the test-only Lua clock wrapper. Reject timestamps supplied to the limiter through HTTP or configuration. Never accept an untrusted attempt ID or refund amount from a client. Derive token settlements from the server ledger and match the original bucket generation.
+
+Residual risks include malicious authorized operators, response content sent to approved external vendors, in-flight work after revocation, temporary Redis state loss on failover and uncertain vendor billing. Disable destinations lacking data-processing approval. No regulatory compliance, penetration testing or production readiness is implied.

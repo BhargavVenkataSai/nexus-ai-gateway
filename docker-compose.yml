@@ -1,0 +1,111 @@
+name: nexus-ai-gateway
+
+x-runtime: &runtime
+  POSTGRES_USER: nexus_app
+  POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?run python scripts/init_env.py}
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?run python scripts/init_env.py}
+
+services:
+  postgres:
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    environment:
+      POSTGRES_DB: nexus
+      POSTGRES_USER: nexus_migrate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run python scripts/init_env.py}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?missing}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./infrastructure/postgres/01-runtime.sh:/docker-entrypoint-initdb.d/01-runtime.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "nexus_migrate", "-d", "nexus"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+    networks: [stores]
+
+  redis:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?missing}
+    command:
+      - sh
+      - -ec
+      - |
+        umask 077
+        printf 'requirepass %s\n' "$$REDISCLI_AUTH" > /tmp/nexus.conf
+        exec redis-server /tmp/nexus.conf --save ""
+    user: redis
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [stores]
+
+  migrate:
+    build: ./apps/backend
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      POSTGRES_USER: nexus_migrate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?missing}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [stores]
+
+  backend:
+    build: ./apps/backend
+    environment: *runtime
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    stop_grace_period: 20s
+    networks: [edge, stores]
+
+  frontend:
+    build: ./apps/frontend
+    ports:
+      - "127.0.0.1:${NEXUS_PORT:-8443}:8443"
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - local_tls:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://localhost:8443/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [edge]
+
+  backend-checks:
+    profiles: [checks]
+    build:
+      context: ./apps/backend
+      target: checks
+    environment: *runtime
+    networks: [stores]
+
+  frontend-checks:
+    profiles: [checks]
+    build:
+      context: ./apps/frontend
+      target: checks
+    network_mode: none
+
+volumes:
+  pgdata:
+  local_tls:
+
+networks:
+  edge:
+  stores:
+    internal: true
