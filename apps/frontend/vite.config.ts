@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwind()],
   server: {
     proxy: {
-      '/health': { target: 'https://localhost:8443', secure: false },
+      '/health': { target: 'https://localhost:8443', changeOrigin: true, secure: false },
     },
   },
   test: { environment: 'jsdom' },

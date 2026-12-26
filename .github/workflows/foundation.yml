@@ -19,3 +19,7 @@ jobs:
           persist-credentials: false
       - name: Verify clean builds, PostgreSQL migrations, Redis and HTTPS ingress
         run: python3 scripts/verify.py
+      - name: Record the verified revision
+        run: |
+          echo "Foundation checks passed for \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "[Verification run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" >> "$GITHUB_STEP_SUMMARY"

@@ -85,7 +85,13 @@ At the close of Phase 0 no runtime or hosted checks had run.
 
 ## Phase 1 · Foundation
 
-**Local validation passed.** Hosted evidence is tracked separately. Phase 2, public releases and deployment remain excluded.
+**Phase 1 review.** Local validation and the initial hosted run passed. Phase 2, public releases and deployment remain excluded.
+
+### Hosted verification
+
+The [first hosted run](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/51942630791) passed every step for commit `c682345730da2394dd9a4640b748c346e211601a`. The initial staged snapshot contained 53 files. Path checks, local credential matching, credential patterns and `git diff --cached --check` passed before the private push.
+
+An additional Chrome check exposed a TLS hostname mismatch in the Vite proxy when previewing on 127.0.0.1. Setting changeOrigin to true forwards the correct localhost target. Repeated desktop and 390-pixel mobile checks showed three healthy services. The [Foundation workflow](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml) now writes the exact tested SHA and run link into each successful job summary so the follow-up revision can be verified independently.
 
 - Initialized main and verified the owner and private visibility of BhargavVenkataSai/nexus-ai-gateway.
 - Added FastAPI health routes, connection lifecycle, configuration, baseline migration, tests and uv.lock under apps/backend. Added the React health console, Vite, TypeScript, ESLint, Vitest and package-lock.json under apps/frontend.
