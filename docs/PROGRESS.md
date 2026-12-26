@@ -6,7 +6,7 @@
 
 ### Initial inspection
 
-The workspace at `D:\Nexus AI Gateway` was empty, including hidden files. No Git working tree, repository instructions, code, dependency manifests, lockfiles, tests, Compose files, environment template, CI or other project configuration existed. No active virtual-environment or matching database and gateway configuration variable names appeared in the inspected shell. No secret values were read for setup.
+The project workspace was empty, including hidden files. No Git working tree, repository instructions, code, dependency manifests, lockfiles, tests, Compose files, environment template, CI or other project configuration existed. No active virtual-environment or matching database and gateway configuration variable names appeared in the inspected shell. No secret values were read for setup.
 
 | Observation | Evidence from local shell | Implication |
 | --- | --- | --- |
@@ -109,3 +109,31 @@ An additional Chrome check exposed a TLS hostname mismatch in the Vite proxy whe
 | `python scripts/verify.py` | Locked builds, both stacks' lint and types, nine backend tests including real stores, three frontend tests, HTTPS, migrations and outages passed. Temporary volumes removed. |
 
 Liveness, access and general readiness returned 200/200/200 normally, 200/503/503 after downgrade or PostgreSQL shutdown and 200/200/503 during Redis loss. Each recovery restored all three. Docker Hub interrupted downloads until BuildKit fetched the same pinned layers. A test initially captured HTTPX client logs alongside server logs. The corrected test targets the server logger. The local TLS issuer remains outside system trust. No browser end-to-end or production readiness claim is made.
+
+## Phase 1 · Pre-approval audit
+
+Scope is limited to the foundation. The [audit commit](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/e96b0424201f7e5d8d23c73802c191f39d8f7f63) has [one hosted run covering all items](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/51951976229). The evidence below refers to that commit. Subsequent pushes repeat the checks with the new commit SHA in the job summary.
+
+Run the following from the root with Git, Python, Compose and Gitleaks 8.30.1. The scanner can also be placed on PATH. CI downloads the pinned Linux build and verifies its SHA-256 checksum.
+
+```powershell
+python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe
+python scripts/verify.py
+```
+
+| Item | Result | Command | Observed output or assertion |
+| --- | --- | --- | --- |
+| 1. Health API and dashboard | PASS | `python scripts/verify.py` | `Health responses: status only, identifying headers absent`. Pytest reported 12 passed and Vitest reported 4 passed. |
+| 2. Documentation images | PASS | `python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe` | `Documentation: 11 Markdown files, 0 drive-local image paths`. The earlier chat screenshot was never embedded in a document. No image needed copying. |
+| 3a. Node | PASS | `Get-Content .node-version`, `.\.local\node-v26.15.1-win-x64\node.exe --version` and `python scripts/verify.py` | Project `26.15.1`, local executable `v26.15.1`, Docker checks `v26.15.1`. The workflow checks NEXUS_NODE_VERSION against the pin and the actual container binary. |
+| 3b. Recovery worker | PASS after fix | `docker compose config --services`, `docker compose --profile recovery config --services` and `python scripts/verify.py` | `Recovery worker: profile=recovery, scale=0, default=absent, containers=0`. Only the profile includes the definition. |
+| 3c. Tracked source and history | PASS | `python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe` | `Tracked files: 54 scanned`, `Git history: 3 reachable commits`. Gitleaks reported `no leaks found` for both. |
+| 4. Access readiness name | PASS | `python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe` and `python scripts/verify.py` | `Access readiness: /health/ready/access in FastAPI, Caddy, UI, README and contracts`. The canonical URL returned 200. The alternative name returned 404. |
+
+**Privacy.** Caddy previously returned a Via header and automatic trailing-slash redirects included the request host. Removed the header and disabled those redirects. Tests use synthetic host, version, connection and error markers with both readiness checks, including unexpected driver failures. The dashboard test checks the rendered DOM, including attributes, on mixed healthy, unavailable and failed responses. The TLS test checks the public page and probe headers as well as exact status bodies during recovery. Scope covers visible diagnostics and HTTP metadata. It does not promise that a downloaded frontend library cannot be fingerprinted.
+
+**Runtime.** Windows still selects v23.11.0 by default outside the project environment. The project-local binary is separate. The frontend manifest previously allowed any 26.x patch. Both manifest and lock now require 26.15.1. The Node build stage uses a digest-pinned image. Caddy serves static files at runtime. The worker had previously been described only in documentation. The new zero-scale declaration has no credentials or network, and an explicit guard prevents accidental execution. No recovery logic or Phase 2 endpoints were added.
+
+**Scan boundaries.** The script runs Gitleaks dir against an export of files listed by `git ls-files`, then `gitleaks git --log-opts="--all --full-history -m" --redact=100` in a full clone. A separate local comparison of the three development credentials against tracked files and reachable Git objects found no matches. No credential values are printed. Scanners can miss unknown formats, and unreachable objects or external copies are outside the claim.
+
+**Regression checks.** Both lint and type checks, production builds, TLS, Alembic downgrade and upgrade, and PostgreSQL and Redis outage recovery passed. In live / access / general order, the HTTP results were 200/200/200 normally, 200/200/503 with Redis stopped and 200/503/503 with PostgreSQL stopped or the schema behind. Each recovery restored 200/200/200.
