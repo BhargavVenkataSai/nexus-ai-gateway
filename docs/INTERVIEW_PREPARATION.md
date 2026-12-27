@@ -6,7 +6,19 @@
 
 **What if two tabs refresh together?** The browser uses Web Locks. Concurrent submissions outside the browser still reach a serialized exchange. One can win, and replay then invalidates the entire family. A lost response may require a fresh sign-in. See `apps/backend/app/api/accounts.py`.
 
-**What survives a Redis outage?** Follow `scripts/outages.py` from a signed expired fixture to a rotated cookie and revocation requests through Caddy. PostgreSQL still enforces counters. Login remains unavailable. A PostgreSQL outage prevents successful refresh and logout confirmation.
+**What survives a Redis outage?** Follow `scripts/outages.py` from a signed expired fixture to a rotated cookie and revocation requests through Caddy. PostgreSQL still enforces refresh counters and stores session, membership and invitation state. Login, recovery requests and reset submissions return 503. The same reset link works after recovery. A PostgreSQL outage prevents successful refresh and logout confirmation.
+
+**How would you catch a missing role check?** Exercise each protected HTTP operation with valid inputs as all four roles, an outsider and an anonymous caller. An administrator may change a developer to a viewer. Changing a developer to an owner or demoting an owner must both fail. Check the stored role and version after denial. See the [matrix and results](PROGRESS.md#phase-2-pre-approval-audit).
+
+**Can an owner edit every project?** Only within an organization in which they have the required role. Put the same user in another organization as a viewer and expect 403 on edits there. Pair a real project with the wrong organization and expect 404. For two projects under one parent, verify that editing one leaves the other's fields and version unchanged.
+
+**How do you prove two owners cannot both leave?** Explain the shared organization lock and the active-owner query. Queue both requests behind that lock. Race two removals, two demotions and one of each. One request must receive 409. Read back the surviving owner and count the committed changes. A disabled owner must not make the second departure legal.
+
+**Does a 401 prove replay protection?** A rejected predecessor alone tells us little about its successor. Check the committed reuse event and zero live refresh tokens in the family. Retry the winning JWT and cookie and expect two 401s. A second login for the same user should still work.
+
+**What can an organization owner see about another user's sessions?** Membership grants no session access. Compare exact IDs and current flags for two users sharing an organization. A foreign cursor returns 422 and a foreign deletion returns 404. Separately, missing, wrong or repeated Origin or CSRF headers must block authentication POSTs before they can change a cookie.
+
+**Why remove a member before retrying an invitation?** Duplicate membership could mask a broken single-use check. Once removed, the former member must still get 404 when replaying the accepted link. For verification and reset, test expiry separately from reuse and confirm a fresh link succeeds between those failures.
 
 ## Phase 0 walkthrough
 

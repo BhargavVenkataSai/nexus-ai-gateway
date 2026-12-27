@@ -1,5 +1,47 @@
 # Progress and evidence
 
+## Phase 2 pre-approval audit
+
+**Awaiting review.** Phase 3 remains untouched. The audit expands the original 21 backend cases to 35. The new checks use disposable accounts, PostgreSQL, Redis and the local mailbox. The HTTPS outage scenario stops the isolated containers. No application permissions or schema changes were needed.
+
+**All seven items passed.** The [hosted job and raw output](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52098797479/job/161094601436) passed for [audit commit 0fcaf7cb9fed063c88f294d7e29a06823077f5b0](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/0fcaf7cb9fed063c88f294d7e29a06823077f5b0) on `audit/phase-2`. The results below use that run. Race winners can vary. The tests assert the allowed outcomes and committed state regardless of arrival order.
+
+- `python scripts/verify.py` reported `35 passed in 28.70s` locally and `35 passed in 14.42s` on Ubuntu. Both ran seven frontend tests. The job checked locked builds, lint, strict types, Chrome, migrations and both outages. It ended with `Phase 2 verification passed`.
+- `git diff --check origin/main HEAD` produced no errors. `python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe` reported `no leaks found` for the 75 tracked files and seven reachable commits at the audit revision.
+- The prior tests checked the permission helper and selected routes, raced two removals and tested expired resets. The audit adds complete route coverage, forced lock contention, direct checks of persisted state, a valid reset during an outage and separate expiry and reuse checks. See the [reproduction steps](ENGINEERING_GUIDE.md#reproduce-the-phase-2-review).
+
+### Assertions and observed output
+
+| Item | Test | Assertion | Actual result |
+| --- | --- | --- | --- |
+| 1. Protected actions | [test_protected_actions](../apps/backend/tests/test_authorization.py), [test_permissions](../apps/backend/tests/test_identity.py) | Match every management method and path, verify allowed and denied calls, inspect membership versions and invitation state, deny unknown roles and actions. | **PASS**. All six callers covered 20 actions each. The table below groups all 276 responses, including the target-role combinations. |
+| 2. Tenant boundaries | [test_tenant_and_project_boundaries](../apps/backend/tests/test_authorization.py), [test_tenant_isolation](../apps/backend/tests/test_identity.py) | Swap project parents in both directions. Reject foreign IDs, filters and cursors. Compare sibling, foreign and audit records after editing and archiving one project. | **PASS**. Wrong-parent GET/PATCH/DELETE `[404, 404, 404, 404, 404, 404]`. Viewer writes `403`, injected fields and foreign cursor `422`, foreign membership and invitation mutations `404`. Remaining local/foreign `1 1`. |
+| 3. Rotation and replay | [test_family_replay](../apps/backend/tests/test_races.py) | Queue two requests with the same cookie. Separately replay a grandparent after two rotations. Check committed revocation before retrying either credential. Leave a different family usable. | **PASS**. Race `[200, 401]`, ancestor `[200, 200, 401]`. Both reported `revoked=True, live=0, reuses=1`. Winner JWT, winner cookie and unrelated cookie returned `[401, 401, 200]`. |
+| 4. Active owner | [test_last_active_owner](../apps/backend/tests/test_races.py) | Queue both departures behind the organization lock. Require one conflict, exactly one enabled, verified owner matching the rejected caller and one committed change. A disabled third owner cannot count. | **PASS**. DELETE/DELETE `[204, 409]`, PATCH/PATCH `[200, 409]`, DELETE/PATCH `[409, 200]`. Each reported `active 1 changes 1`. |
+| 5. Browser and session scope | [test_auth_headers and test_personal_sessions](../apps/backend/tests/test_identity.py) | Omit, alter and duplicate each header independently on every auth POST. Compare the exact IDs, field allowlist, flags and pages of two users in one organization. Check stable rotation IDs and exclude revoked or expired families. | **PASS**. Seven routes each returned `[403, 403, 403, 403, 403, 403]`. GET /api/v1/me/sessions showed `own sessions 2 current [True, False]` twice. No bearer `401`, foreign cursor `422`, foreign DELETE `404`, own DELETE `204`. |
+| 6. Redis stopped | [outages.exercise](../scripts/outages.py) | Rotate after access expiry, revoke a session, invitation and membership, log out, retry old credentials and test login and both recovery steps. Redeem the same reset link after recovery. | **PASS**. Live/access/general `(200, 200, 503)`. Expired JWT `401`, invalid headers `403/403`, rotation `200`. Three DELETEs and logout `204`. Old JWTs and cookies `401`, removed membership `404`. Login, forgot and reset `503`. Same reset after restart `204`. |
+| 7. Single-use links | [test_authentication and test_invitation_expiry_and_reuse](../apps/backend/tests/test_identity.py) | Expire a real challenge, redeem a fresh one, then reuse it. Confirm the account stays unverified on expiry, the old password fails after reset and a consumed invitation cannot rejoin after removal. | **PASS**. Expired/fresh/reused verification `[400, 204, 400]`, reset `[400, 204, 400]`, invitation `[404, 201, 404]`. |
+
+### Role matrix output
+
+Within each group sequences preserve request order. Where all entries match, × gives the number of calls. O, A, D and V denote owner, administrator, developer and viewer. A target vector follows that order. The outsider has a valid account and no membership in the tested organization. The anonymous caller supplies no bearer.
+
+| HTTP action | Owner | Administrator | Developer | Viewer | Outsider | Anonymous |
+| --- | --- | --- | --- | --- | --- | --- |
+| GET profile, sessions and organizations | 200 ×3 | 200 ×3 | 200 ×3 | 200 ×3 | 200 ×3 | 401 ×3 |
+| Create organization, accept own invitation, delete own session | 201/201/204 | 201/201/204 | 201/201/204 | 201/201/204 | 201/201/204 | 401 ×3 |
+| Accept another user's invitation, delete another user's session | 404 ×2 | 404 ×2 | 404 ×2 | 404 ×2 | 404 ×2 | 401 ×2 |
+| GET, PATCH organization | 200/200 | 200/403 | 200/403 | 200/403 | 404 ×2 | 401 ×2 |
+| GET members, invitations and audit | 200 ×3 | 200 ×3 | 403 ×3 | 403 ×3 | 404 ×3 | 401 ×3 |
+| Project list, detail, create, edit, archive | 200/200/201/200/204 | 200/200/201/200/204 | 200/200/403/403/403 | 200/200/403/403/403 | 404 ×5 | 401 ×5 |
+| Invite O/A/D/V | 201 ×4 | 403/403/201/201 | 403 ×4 | 403 ×4 | 404 ×4 | 401 ×4 |
+| Revoke invitation O/A/D/V | 204 ×4 | 403/403/204/204 | 403 ×4 | 403 ×4 | 404 ×4 | 401 ×4 |
+| Remove member O/A/D/V | 204 ×4 | 403/403/204/204 | 403 ×4 | 403 ×4 | 404 ×4 | 401 ×4 |
+| PATCH each O or A to O/A/D/V | 200 ×8 | 403 ×8 | 403 ×8 | 403 ×8 | 404 ×8 | 401 ×8 |
+| PATCH each D or V to O/A/D/V | 200 ×8 | 403/403/200/200 each | 403 ×8 | 403 ×8 | 404 ×8 | 401 ×8 |
+
+Phase 2 grants human access at organization scope. Reading both sibling projects is expected. The isolation check verifies that a write selects only its addressed project. These tests make no claim about project keys or future gateway actions.
+
 ## Phase 2 · Identity and tenancy
 
 **Phase 1 approved. Phase 2 under review.** No Phase 3 implementation, provider credentials, deployment or public release.

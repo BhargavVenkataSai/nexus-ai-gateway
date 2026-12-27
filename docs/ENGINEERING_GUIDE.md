@@ -4,11 +4,21 @@ The working scope includes health, identity and tenancy. Later gateway sections 
 
 ## Trace a session
 
-Start at `apps/frontend/src/services/account.ts`. A Web Lock serializes cookie changes across tabs. The API checks Origin and a non-simple header in `apps/backend/app/main.py`. In `app/api/accounts.py`, follow refresh from the separately committed counters through the user and family locks. Returning 401 before the replay transaction commits would undo the revocation. The concurrency test in `apps/backend/tests/test_identity.py` uses the winning response to prove that both credentials stop working after replay.
+Start at `apps/frontend/src/services/account.ts`. A Web Lock serializes cookie changes across tabs. The API checks Origin and a non-simple header in `apps/backend/app/main.py`. In `app/api/accounts.py`, follow refresh from the separately committed counters through the user and family locks. Returning 401 before the replay transaction commits would undo the revocation. In [test_family_replay](../apps/backend/tests/test_races.py), inspect the database before retrying the winner's credentials. This distinguishes a committed family revocation from a later request accidentally triggering it. A second login for the same user must still refresh.
 
 ## Trace a role change
 
 In `apps/backend/app/api/tenants.py`, follow scoped, modify and audit. Locking a single member row would let two owners both observe the other owner and leave simultaneously. Serializing on their shared organization row forces the second request to observe the committed change. Run `python scripts/verify.py` to exercise this with PostgreSQL as well as stale inviter authority and foreign cursors.
+
+## Reproduce the Phase 2 review
+
+From the repository root, use the Node version in `.node-version`, the locked frontend dependencies, Docker Compose and Chrome. Run `python scripts/verify.py`. It creates an isolated stack, runs verbose pytest against real stores, exercises Chrome and HTTPS, and removes the temporary volumes. Use `python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe` for the separate Windows source and history check. See the [assertions and output](PROGRESS.md#phase-2-pre-approval-audit).
+
+- In [test_protected_actions](../apps/backend/tests/test_authorization.py), compare the observed method and path pairs with the management routes in the application's in-memory OpenAPI schema. The test supplies valid targets and versions even on denial paths. Invitation and member vectors use owner, administrator, developer, viewer order. Each PATCH row starts from the named current role. Administrator authority must cover both roles.
+- In the same file, trace a project ID used under the wrong parent in both directions. Human grants span the organization's projects. Check the exact sibling record after a valid edit and archive, and reject attempts to replace either ID in the body. A viewer in the second organization can read there but cannot carry over owner rights.
+- In [test_last_active_owner](../apps/backend/tests/test_races.py), an independent transaction holds the organization row. The test follows PostgreSQL lock waiters until both requests are queued. It releases the row, checks for one conflict and reads back the surviving verified, enabled owner and the single committed change. The disabled third owner must never count.
+- In [the identity tests](../apps/backend/tests/test_identity.py), compare both callers' session lists with the family IDs from their signed logins. Test the Origin and CSRF headers independently. Move only the test challenge's expiry in PostgreSQL, then try an expired, fresh and used link. Removing the invited member before replay tests whether a consumed link can restore access.
+- In [the outage check](../scripts/outages.py), follow the valid reset link across Redis shutdown and restart. A 503 must leave it usable after recovery. Retry the old access and refresh credentials while Redis is still stopped to check server-side revocation even after a browser cookie disappears.
 
 ## 0 · Reason from one request
 
