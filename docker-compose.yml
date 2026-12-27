@@ -1,6 +1,9 @@
 name: nexus-ai-gateway
 
 x-runtime: &runtime
+  JWT_SECRET: ${JWT_SECRET:?run python scripts/init_env.py}
+  IDENTITY_SECRET: ${IDENTITY_SECRET:?run python scripts/init_env.py}
+  NEXUS_PORT: ${NEXUS_PORT:-8443}
   POSTGRES_USER: nexus_app
   POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?run python scripts/init_env.py}
   REDIS_PASSWORD: ${REDIS_PASSWORD:?run python scripts/init_env.py}
@@ -57,6 +60,8 @@ services:
   backend:
     build: ./apps/backend
     environment: *runtime
+    tmpfs:
+      - /tmp/nexus-inbox:uid=10001,gid=10001,mode=0700
     depends_on:
       migrate:
         condition: service_completed_successfully

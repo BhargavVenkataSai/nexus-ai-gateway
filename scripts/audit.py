@@ -32,13 +32,37 @@ def contracts() -> None:
     print(f"Node project, package, Docker and CI pins: {pin}")
 
     docs = [Path("README.md"), *Path("docs").rglob("*.md")]
+    links = examples = tables = 0
     for doc in docs:
         content = unquote(doc.read_text(encoding="utf-8"))
+        for link in re.findall(r"\]\(([^)]+)\)", content):
+            if not link.startswith(("https://", "http://", "#")):
+                assert (doc.parent / link.split("#")[0]).is_file(), (doc, link)
+                links += 1
+        for block in re.findall(r"```json\n(.*?)\n```", content, flags=re.DOTALL):
+            json.loads(block)
+            examples += 1
+        width = 0
+        for line in content.splitlines():
+            if not line.startswith("|"):
+                width = 0
+                continue
+            columns = line.count("|")
+            if not width:
+                width = columns
+                tables += 1
+            assert width == columns, (doc, line)
         if re.search(
             r"(?i)\b[a-z]:[\\/][^\n]*\.(png|jpe?g|svg|webp|gif|avif|bmp)", content
         ):
             raise ValueError(f"Machine-local image path in {doc}")
     print(f"Documentation: {len(docs)} Markdown files, 0 drive-local image paths")
+    decisions = Path("docs/DECISIONS.md").read_text(encoding="utf-8")
+    numbers = [int(i) for i in re.findall(r"^## ADR (\d+)", decisions, re.MULTILINE)]
+    assert numbers == list(range(1, len(numbers) + 1))
+    print(
+        f"Checked {links} local links, {examples} JSON examples, {tables} tables and {len(numbers)} decisions"
+    )
 
     canonical = "/health/ready/access"
     router = Path("apps/backend/app/api/health.py").read_text()

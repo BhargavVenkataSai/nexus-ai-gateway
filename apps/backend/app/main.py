@@ -6,12 +6,19 @@ from time import monotonic
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
+from app.api import accounts, tenants
 from app.api.health import Probes, router
+from app.auth.security import Security, security
 from app.core.settings import Settings
 from app.db.connection import expected_revision, open_engine
 
@@ -30,6 +37,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         socket_connect_timeout=settings.probe_timeout,
         socket_timeout=settings.probe_timeout,
         max_connections=8,
+        retry=Retry(NoBackoff(), 0),
     )
 
     async def database_ready() -> bool:
@@ -41,6 +49,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         return bool(await cache.ping())
 
     app.state.probes = Probes(database_ready, cache_ready, settings.probe_timeout)
+    app.state.engine = engine
+    app.state.cache = cache
+    app.state.security = Security()
     try:
         yield
     finally:
@@ -59,12 +70,71 @@ app = FastAPI(
 )
 
 
+def failure(r: Request, status: int, headers: dict[str, str] | None = None) -> JSONResponse:
+    codes = {
+        400: "invalid_challenge",
+        401: "unauthorized",
+        403: "forbidden",
+        404: "not_found",
+        409: "conflict",
+        412: "stale_version",
+        415: "unsupported_media",
+        422: "invalid_request",
+        428: "version_required",
+        429: "rate_limited",
+        503: "unavailable",
+    }
+    code = codes.get(status, "request_failed")
+    return JSONResponse(
+        {
+            "error": {
+                "code": code,
+                "type": "rate_limit_error" if status == 429 else "request_error",
+                "message": code.replace("_", " ").capitalize() + ".",
+                "request_id": r.state.request_id,
+            }
+        },
+        status_code=status,
+        headers=headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation(r: Request, error: RequestValidationError) -> Response:
+    return failure(r, 422)
+
+
+@app.exception_handler(HTTPException)
+async def rejected(r: Request, error: HTTPException) -> Response:
+    return failure(r, error.status_code, dict(error.headers or {}))
+
+
+async def dispatch(r: Request, call_next: RequestResponseEndpoint) -> Response:
+    if r.url.path.startswith("/api/v1/") and r.method in ("POST", "PATCH", "PUT"):
+        if r.url.path.startswith("/api/v1/auth/") and (
+            r.headers.getlist("origin") != [security(r).origin]
+            or r.headers.getlist("x-nexus-csrf") != ["1"]
+        ):
+            return failure(r, 403)
+        media = r.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if media != "application/json" or "content-encoding" in r.headers:
+            return failure(r, 415)
+    return await call_next(r)
+
+
 @app.middleware("http")
 async def request_context(request: Request, call_next: RequestResponseEndpoint) -> Response:
     request_id = str(uuid4())
+    request.state.request_id = request_id
     start = monotonic()
     try:
-        response = await call_next(request)
+        response = await dispatch(request, call_next)
+    except IntegrityError:
+        response = failure(request, 409)
+    except (SQLAlchemyError, OSError, TimeoutError):
+        response = failure(request, 503)
+        if request.url.path == "/api/v1/auth/logout" and request.method == "POST":
+            accounts.clear(response)
     except Exception:
         # Never propagate driver errors or request data into public responses or logs.
         response = JSONResponse({"status": "error"}, status_code=500)
@@ -86,3 +156,5 @@ async def request_context(request: Request, call_next: RequestResponseEndpoint) 
 
 
 app.include_router(router)
+app.include_router(accounts.router)
+app.include_router(tenants.router)

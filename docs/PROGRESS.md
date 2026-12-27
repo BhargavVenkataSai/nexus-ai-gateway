@@ -1,5 +1,41 @@
 # Progress and evidence
 
+## Phase 2 · Identity and tenancy
+
+**Phase 1 approved. Phase 2 under review.** No Phase 3 implementation, provider credentials, deployment or public release.
+
+### Delivered scope
+
+- `apps/backend/migrations/versions/0002_identity.py` follows the blank foundation. It introduces accounts, action challenges, session families and lineage, refresh counters, organizations, memberships, invitations, projects and append-only audit records.
+- `apps/backend/app/auth/`, `app/api/accounts.py`, `app/api/tenants.py`, `app/db/` and `app/main.py` implement authentication, rotation, permissions, tenant scoping and version checks. Caddy forwards the management API without a Redis readiness gate.
+- `apps/frontend/src/Account.tsx`, `Workspace.tsx`, `services/account.ts` and `account.css` implement the browser flows, organization switching, project setup and active sessions. The health console is at /status. Membership administration and settings edits are API operations. Further management screens belong to Phase 7.
+- The Compose configuration and `scripts/init_env.py` add independent signing and digest secrets while preserving existing credentials. Identity mail goes to a local temporary mailbox accessible through Docker. See the [walkthrough](../README.md) and [decisions 19 and 20](DECISIONS.md).
+
+### Environment and verification
+
+Checked the existing Python environments, npm dependency tree, project-local Node, Docker images and services before adding missing packages. The development stack uses isolated Compose stores. The laptop's PostgreSQL 18 service and global runtimes were left alone.
+
+| Check | Evidence |
+| --- | --- |
+| Backend locks | Project-only uv install with exact argon2-cffi 25.1.0, PyJWT 2.15.1 and email-validator 2.4.0. Docker uses `uv sync --locked`. |
+| Frontend locks | Node 26.15.1, React Router 8.5.5, React Hook Form 7.94.0, Zod 4.6.7, resolvers 7.0.29 and playwright-core 1.66.1. Exact npm installs with strict engines reported zero vulnerabilities. Chrome was already installed. |
+| Backend from apps/backend | `ruff format --check .`, `ruff check .`, `mypy` and `pytest -q -m "not integration"` cover formatting, lint, strict types and 16 store-independent cases. |
+| Frontend from apps/frontend | `npm.cmd run lint`, `npm.cmd run build` including strict TypeScript, and `npm.cmd test` passed with seven tests. |
+| Integration from repository root | `python scripts/verify.py` builds isolated images and runs all backend and frontend checks, the Chrome flow, migration rollback and upgrade, and both outage scenarios. The host shell uses the pinned Node binary on PATH. |
+| Source and history | `git diff --cached --check` and `python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe` check tracked source, reachable Git history, Node pins, readiness paths and documentation. |
+
+The first extended Redis outage run exposed a login timeout exceeding ten seconds. Removed automatic Redis retries and bounded each identity rate check at two seconds. The HTTPS test retains its original deadline. It uses an expired signed test JWT with a live cookie. Tests exercise session, invitation and membership revocation now. Gateway key revocation remains part of Phase 3.
+
+The next run passed the Redis outage but exposed a bad test expectation after service recovery. A logged-out member must receive 401. The test now checks that response, signs the member back in and checks for 404 on the removed organization.
+
+### Local results
+
+- `python scripts/init_env.py`, `docker compose up -d --build --wait --wait-timeout 120`, `docker compose ps` and `docker compose exec -T backend alembic current` confirmed four healthy services and `0002_identity (head)` on the existing development stack. The recovery worker remains disabled.
+- `python scripts/verify.py` passed all 21 backend tests and seven frontend tests. The backend suite covers real PostgreSQL and Redis, concurrent refresh replay, stable session IDs, current and foreign sessions, expired challenges, reset invalidation, role restrictions, stale invitations, final-owner races, scoped cursors and nested resources. Chrome covered registration, verification, session restore, tenant switching, project creation, sign-out, reset and revocation.
+- The isolated migration downgrade made both readiness checks return 503. Upgrade restored both to 200. With Redis stopped, access stayed at 200 while general readiness returned 503. Expired access failed, refresh rotated and the owner revoked a session, invitation and membership. Login, registration, recovery and invitation creation returned 503. With PostgreSQL stopped, refresh issued no token, logout cleared the cookie and returned 503. Both stores recovered.
+- The first development smoke check used Windows curl, which could not check revocation for the local CA. Python with `ssl.create_default_context(cafile=...)` checked the certificate and hostname without changing machine trust. The initial catch-all SPA route returned HTML for unknown API paths. Caddy now rewrites only known browser routes. Verified 200 for /, /register, /forgot, /status and both readiness URLs, 401 for unauthenticated /api/v1/me and /api/v1/organizations, and 404 for /v1/models.
+- `ruff check scripts` and `ruff format --check scripts` passed. The audit checked 11 Markdown files, 59 local links, five JSON examples, 23 tables and 20 consecutive decisions. Gitleaks found no leaks in the 70-file tracked snapshot or reachable history. Scans do not guarantee the absence of every secret format.
+
 ## Phase 0 · Planning for review
 
 **Phase 0 approved.** See the Phase 1 record below for implementation evidence.

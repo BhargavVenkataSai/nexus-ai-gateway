@@ -24,6 +24,7 @@ def open_engine(settings: Settings) -> AsyncEngine:
         pool_size=4,
         max_overflow=2,
         pool_pre_ping=True,
+        connect_args={"timeout": 3},
         hide_parameters=True,
     )
 

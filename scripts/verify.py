@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import socket
 import ssl
 import subprocess
 import time
@@ -11,6 +12,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 from uuid import UUID, uuid4
+
+from outages import exercise
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,8 +33,16 @@ def check_public_headers(headers: Message) -> None:
 def main() -> None:
     # Never target the developer stack. Compose allocates a loopback port for this run.
     project = "nexus-check-" + uuid4().hex[:12]
-    env = dict(os.environ, NEXUS_PORT="0")
-    for key in ("POSTGRES_PASSWORD", "APP_DB_PASSWORD", "REDIS_PASSWORD"):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        env = dict(os.environ, NEXUS_PORT=str(listener.getsockname()[1]))
+    for key in (
+        "POSTGRES_PASSWORD",
+        "APP_DB_PASSWORD",
+        "REDIS_PASSWORD",
+        "JWT_SECRET",
+        "IDENTITY_SECRET",
+    ):
         env[key] = secrets.token_hex(32)
 
     def compose(*args: str, capture: bool = False) -> str:
@@ -141,6 +152,13 @@ def main() -> None:
             assert page.status == 200 and b'id="root"' in page.read()
             assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
         expect(200, 200)
+        try:
+            client.open(origin + "/unknown-api/route", timeout=6)
+        except HTTPError as exc:
+            with exc:
+                assert exc.code == 404
+        else:
+            raise RuntimeError("Unknown paths must not serve the account app")
         print("Health responses: status only, identifying headers absent", flush=True)
         run("backend-checks", "ruff", "format", "--check", ".")
         run("backend-checks", "ruff", "check", ".")
@@ -152,15 +170,14 @@ def main() -> None:
         expect(503, 503)
         run("migrate", "alembic", "upgrade", "head")
         expect(200, 200)
-        compose("stop", "redis")
-        expect(200, 503)
-        compose("start", "redis")
-        expect(200, 200)
-        compose("stop", "postgres")
-        expect(503, 503)
-        compose("start", "postgres")
-        expect(200, 200)
-        print("Foundation verification passed", flush=True)
+        subprocess.run(
+            ["node", "apps/frontend/tests/browser.mjs", origin, project],
+            cwd=ROOT,
+            env=env,
+            check=True,
+        )
+        exercise(client, origin, compose, expect, env["JWT_SECRET"])
+        print("Phase 2 verification passed", flush=True)
     finally:
         compose("down", "--volumes", "--timeout", "15")
 

@@ -1,6 +1,6 @@
 # Nexus AI Gateway implementation plan
 
-**Current boundary — Phase 1 only.** Phase 0 was approved. The private GitHub remote and CI are in scope. Deployment, public releases, paid resources and provider calls remain excluded.
+**Current boundary — Phase 2 only.** Phase 1 was approved. Identity, tenancy, the private GitHub remote and CI are in scope. Deployment, public releases, paid resources and provider calls remain excluded.
 
 ## Review map
 
@@ -62,4 +62,4 @@ After the Phase 6 gate passes, tag the verified commit locally as `v0.1.0-demo`.
 | UI and ledger totals disagree | 7–9 | Compare known synthetic attempts with SQL totals and charts, including retries and cancellations. |
 | Portfolio demo mistaken for live validation | 10–11 | Label simulated data in every view and report only executed measurements. |
 
-**Review gate.** Stop after the Phase 1 evidence in PROGRESS.md. Phase 2 requires a separate review decision.
+**Review gate.** Stop after the Phase 2 evidence in PROGRESS.md. Phase 3 requires a separate review decision.

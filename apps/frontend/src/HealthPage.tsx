@@ -48,6 +48,7 @@ export function HealthPage() {
             <path d="M8 24V8l16 16V8M8 16l8 8M16 8l8 8" stroke="white" strokeWidth="2.4" fill="none" />
           </svg>
           <span className="brand">Nexus</span><span className="product">AI Gateway</span>
+          <a className="ml-auto" href="/">Account</a>
         </div>
       </header>
       <main className="wrap">

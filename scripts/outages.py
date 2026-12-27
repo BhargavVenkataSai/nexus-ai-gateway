@@ -1,0 +1,157 @@
+"""Use real HTTPS and disposable accounts. Keep every credential in memory."""
+
+import base64
+import hmac
+import json
+import secrets
+import time
+from http.cookies import SimpleCookie
+from urllib.error import HTTPError
+from urllib.request import Request
+from uuid import uuid4
+
+COOKIE = "__Host-nexus-refresh"
+
+
+def expired_copy(token, test_secret):
+    # Sign a fixture with a real ten-minute lifetime already in the past.
+    header, payload, _ = token.split(".")
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=="))
+    now = int(time.time())
+    claims.update(iat=now - 601, exp=now - 1)
+
+    def encode(data):
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+    unsigned = header + "." + encode(json.dumps(claims).encode())
+    signature = hmac.digest(bytes.fromhex(test_secret), unsigned.encode(), "sha256")
+    return unsigned + "." + encode(signature)
+
+
+class Browser:
+    def __init__(self, client, origin):
+        self.client, self.origin = client, origin
+        self.cookie = self.token = ""
+        self.creds = {
+            "email": uuid4().hex + "@example.org",
+            "password": secrets.token_urlsafe(24),
+        }
+
+    def call(self, method, path, expected, data=None, headers=None):
+        fields = {
+            "Origin": self.origin,
+            "Content-Type": "application/json",
+            "X-Nexus-CSRF": "1",
+            "Cookie": COOKIE + "=" + self.cookie,
+        }
+        if self.token:
+            fields["Authorization"] = "Bearer " + self.token
+        req = Request(
+            self.origin + "/api/v1/" + path,
+            method=method,
+            headers=fields | (headers or {}),
+            data=json.dumps(data or {}).encode() if method == "POST" else None,
+        )
+        try:
+            response = self.client.open(req, timeout=10)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            if response.status != expected:
+                raise RuntimeError(
+                    f"{method} {path} returned {response.status}, expected {expected}"
+                )
+            if response.headers.get("Set-Cookie"):
+                self.cookie = SimpleCookie(response.headers["Set-Cookie"])[COOKIE].value
+            body = json.loads(response.read() or b"{}")
+            if "access_token" in body:
+                self.token = body["access_token"]
+            return body
+
+    def link(self, compose, purpose):
+        url = compose(
+            "exec",
+            "-T",
+            "backend",
+            "python",
+            "-m",
+            "app.auth.inbox",
+            self.creds["email"],
+            purpose,
+            capture=True,
+        )
+        assert url.startswith(self.origin + "/#" + purpose + "=")
+        return {"token": url.split("=", 1)[1]}
+
+    def account(self, compose):
+        self.call("POST", "auth/register", 202, self.creds | {"name": "Test"})
+        self.call("POST", "auth/verify", 204, self.link(compose, "verify"))
+        return self.call("POST", "auth/login", 200, self.creds)["user"]["id"]
+
+
+def exercise(client, origin, compose, expect, test_secret):
+    owner, member = Browser(client, origin), Browser(client, origin)
+    owner.account(compose)
+    member_id = member.account(compose)
+    org = (
+        "organizations/"
+        + owner.call(
+            "POST", "organizations", 201, {"name": "Check", "slug": "outage-check"}
+        )["id"]
+    )
+    invite = org + "/invitations"
+    owner.call(
+        "POST", invite, 201, {"role": "developer", "email": member.creds["email"]}
+    )
+    member.call("POST", "invitations/accept", 201, member.link(compose, "invite"))
+    target = {"role": "viewer", "email": "next@example.org"}
+    pending = owner.call("POST", invite, 201, target)["id"]
+    sessions = "me/sessions"
+    old_id = owner.call("GET", sessions, 200)["items"][0]["id"]
+    owner.call("POST", "auth/login", 200, owner.creds)
+    previous = owner.cookie
+    owner.token = expired_copy(owner.token, test_secret)
+
+    compose("stop", "redis")
+    expect(200, 503)
+    owner.call("GET", sessions, 401)
+    owner.call("POST", "auth/refresh", 403, headers={"Origin": "https://example.org"})
+    owner.call("POST", "auth/refresh", 403, headers={"X-Nexus-CSRF": ""})
+    owner.call("POST", "auth/refresh", 200)
+    assert owner.cookie and previous != owner.cookie
+    print("Expired access rejected, PostgreSQL refresh rotated the cookie", flush=True)
+    assert len(owner.call("GET", sessions, 200)["items"]) == 2
+    owner.call("POST", "auth/login", 503, owner.creds)
+    owner.call("POST", "auth/register", 503, owner.creds | {"name": "Test"})
+    owner.call("POST", "auth/password/forgot", 503, {"email": owner.creds["email"]})
+    owner.call("POST", invite, 503, target)
+    owner.call("DELETE", sessions + "/" + old_id, 204)
+    owner.call("DELETE", invite + "/" + pending, 204)
+    owner.call("DELETE", org + "/members/" + member_id, 204)
+    member.call("GET", org, 404)
+    member.call("POST", "auth/logout", 204)
+    assert not member.cookie
+    member.call("GET", sessions, 401)
+    compose("start", "redis")
+    expect(200, 200)
+    assert len(owner.call("GET", sessions, 200)["items"]) == 1
+    assert owner.call("GET", invite, 200)["items"][0]["state"] == "revoked"
+    member.call("GET", org, 401)
+    member.call("POST", "auth/login", 200, member.creds)
+    member.call("GET", org, 404)
+    print(
+        "Redis outage passed: expired JWT, rotation, revocations, logout, admission denial",
+        flush=True,
+    )
+
+    compose("stop", "postgres")
+    expect(503, 503)
+    assert "access_token" not in owner.call("POST", "auth/refresh", 503)
+    owner.call("POST", "auth/logout", 503)
+    assert not owner.cookie
+    compose("start", "postgres")
+    expect(200, 200)
+    owner.call("GET", sessions, 200)
+    print(
+        "PostgreSQL outage passed: no issuance, logout 503, cookie cleared", flush=True
+    )

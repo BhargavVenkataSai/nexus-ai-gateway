@@ -1,6 +1,6 @@
-# Proposed HTTP contract
+# HTTP contract
 
-Phase 1 implements only the three GET probes under /health on the local TLS origin. See apps/backend/app/api/health.py and apps/backend/tests/test_health.py. Readiness returns 200 with a ready status or 503 with unavailable. Liveness returns 200 with alive. All other endpoints below are proposed for future phases. Public interactive API documentation is disabled.
+Phase 2 implements the three health probes, identity and organization operations through projects and the organization audit list. Gateway keys and the rest of the gateway surface are proposed. See `apps/backend/app/api/` for the implemented routes. Public interactive API documentation is disabled.
 
 ## Conventions
 
@@ -14,6 +14,10 @@ Phase 1 implements only the three GET probes under /health on the local TLS orig
 ## Identity and organization control
 
 All paths in this section are relative to `/api/v1`. Braces denote path parameters. The organization prefix O is `/organizations/{org_id}` and P is `O/projects/{project_id}`.
+
+Use `Content-Type: application/json`, `X-Nexus-CSRF: 1` and the exact Origin `https://localhost:8443` (or the configured port) for auth POSTs. Send `{}` for refresh and logout. Passwords take 12–128 characters. Verification and reset use `token` and reset also takes `password`. Both login and refresh return the user projection (id, name, email) alongside access_token and expires_in. Use `Authorization: Bearer <access_token>` on management requests.
+
+Names take 1–80 characters. Slugs take 2–63 lowercase alphanumeric characters with optional single hyphens between groups. Organization and project PATCH take both name and slug. Membership PATCH takes role. Send the quoted version from the item or ETag in `If-Match`, for example `"1"`. Membership IDs are user IDs. Lists take only limit and cursor. All tenant writes append an audit event in the same transaction.
 
 | Method and path | Input and result |
 | --- | --- |
@@ -29,7 +33,13 @@ All paths in this section are relative to `/api/v1`. Braces denote path paramete
 | GET O/members, PATCH or DELETE O/members/{user_id} | List, set role or remove. Reject loss of final owner with 409. |
 | GET or POST O/invitations, DELETE O/invitations/{id} | Invite by email and permitted role, list safe status or revoke. |
 | POST /invitations/accept | Verified user submits matching single-use token. Return membership. |
-| GET or POST O/projects, PATCH or DELETE P | List or create by name and slug, edit or archive. |
+| GET or POST O/projects, GET, PATCH or DELETE P | List or create by name and slug, read, edit or archive. |
+| GET O/audit | Owners and administrators can read scoped action, actor, target, optional role, request ID and event timestamps. |
+
+### Planned gateway management
+
+| Method and path | Input and result |
+| --- | --- |
 | GET or POST P/keys, PATCH or DELETE P/keys/{id} | Set label, scopes, model allowlist, expiry and RPM. Creation alone includes secret with Cache-Control no-store. Lists show prefix, status, last use and usage totals. |
 | GET or POST O/providers, PATCH or DELETE O/providers/{id} | Configure kind, label, enabled, credential and breaker settings. Credential is write-only. Return has_credential and health. Removal disables dispatch. |
 | POST O/providers/{id}/test, POST O/providers/{id}/discover | Return sanitized connectivity status or catalog results, 200. Discovery never auto-enables new models. |
@@ -41,7 +51,9 @@ All paths in this section are relative to `/api/v1`. Braces denote path paramete
 | POST P/playground/completions | Same schema and controls as chat, authenticated by membership. Use project plus user quotas. Comparison sends two separately billed requests with individual cancellation. |
 | GET O/analytics | Filter by time, project, key, model or provider. Return totals, percentiles, histogram, time buckets and breakdowns. |
 | GET O/requests, GET O/requests/{id} | Filter by request ID, time, project, status, model, provider, category and key ID. Detail includes ordered attempts, routing reasons, timing, usage source and cost. |
-| GET O/health, GET O/audit | Scoped provider and model health, circuit state, recent failures and service readiness, or paginated configuration actions by actor, target and time. |
+| GET O/health | Scoped provider and model health, circuit state, recent failures and service readiness. |
+
+### Browser and outage behavior
 
 Browser authentication mutations require a trusted Origin and X-Nexus-CSRF header. Verification and recovery are delivered through the configured mail adapter. The refresh cookie is the only ambient credential. Management reads must ignore it for authorization and require the user bearer token.
 

@@ -1,5 +1,13 @@
 # Interview preparation
 
+## Phase 2 walkthrough
+
+**Why check PostgreSQL when a JWT is signed?** The signature authenticates claims at issuance. `apps/backend/app/auth/security.py` checks current session and account state, and `app/api/tenants.py` checks current membership. This adds database work but enforces revocation on the next request.
+
+**What if two tabs refresh together?** The browser uses Web Locks. Concurrent submissions outside the browser still reach a serialized exchange. One can win, and replay then invalidates the entire family. A lost response may require a fresh sign-in. See `apps/backend/app/api/accounts.py`.
+
+**What survives a Redis outage?** Follow `scripts/outages.py` from a signed expired fixture to a rotated cookie and revocation requests through Caddy. PostgreSQL still enforces counters. Login remains unavailable. A PostgreSQL outage prevents successful refresh and logout confirmation.
+
 ## Phase 0 walkthrough
 
 Separate the working foundation from the planned gateway. For Phase 1, explain why general readiness should return 503 during a Redis outage while liveness and database-only readiness remain 200. Point to scripts/verify.py for the reproducible outage rehearsal. Use the [architecture](ARCHITECTURE.md) to draw the request path, the [schema](DATABASE_DESIGN.md) to explain transaction boundaries and the [test strategy](TESTING_STRATEGY.md) to define evidence.

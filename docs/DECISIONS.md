@@ -1,6 +1,6 @@
 # Decision record
 
-Phase 0 is approved. Phase 1 implements the foundation only. Future decisions remain design guidance until their validation gates pass. See PROGRESS.md for executed checks.
+Phases 0 and 1 are approved. Phase 2 implements identity and tenancy. Later decisions remain design guidance until their validation gates pass. See [progress](PROGRESS.md) for executed checks.
 
 ## Review priorities
 
@@ -100,3 +100,13 @@ Add `GET /api/v1/me/sessions` in Phase 2. Expose the authenticated user's active
 ## ADR 18 · Model-specific attempt timeouts
 
 A hung JSON provider needs a shorter bound than the overall request so fallback can still run. Start with 60 seconds for a complete non-streaming response and 30 seconds for a stream's first token. Owners and administrators can override `json_attempt_timeout_ms` and `first_token_timeout_ms` per model for slower inference. For each candidate, use the model setting first, then the route setting if applicable, then the server default. Pinned calls use the model setting directly or inherit the server default. Clip all waits to the remaining total. A timeout preserves the caller's model and fallback restrictions.
+
+## ADR 19 · Local identity and delivery
+
+Use Argon2id with two concurrent off-thread operations, 32 MiB, three passes and one lane. Sign access JWTs with HS256 using one independent random 256-bit secret. A second secret keys purpose-specific credential and throttle digests and scopes pagination signatures. Changing these values invalidates outstanding credentials. Production key rotation is outside the local setup.
+
+Use the ephemeral local mailbox instead of an external mail service. Verification and password recovery last 30 minutes. Invitations last 48 hours. Store credential digests in PostgreSQL and protect the delivered links like passwords. Refresh and logout remain on the database-only path in ADR 12. Use fixed minute counters for identity. The general inference token bucket remains Phase 6 work.
+
+## ADR 20 · Tenant concurrency and verification
+
+Serialize writes on the organization row. Recheck membership, invitation authority and ownership inside that transaction and append audit events before commit. Use scoped keyset pagination and require version preconditions on settings edits. Keep the Phase 2 UI focused on accounts, sessions and initial project setup. Test the remaining administration endpoints directly. Exercise installed Chrome against the disposable HTTPS stack on both the laptop and the private runner workflow.

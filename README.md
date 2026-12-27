@@ -2,7 +2,7 @@
 
 [![Foundation checks](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml/badge.svg)](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml)
 
-Phase 1 delivers a working health console, a FastAPI service, migration checks and isolated PostgreSQL and Redis services. Identity, provider calls, routing and billing are future phases. No provider account is required.
+Phase 2 adds verified accounts, browser sessions, organizations, roles, invitations and projects to the local health console. Provider calls, gateway keys, routing and billing remain future work. No provider account is required.
 
 ## Run locally
 
@@ -14,7 +14,7 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-Open [the local health console](https://localhost:8443). Only the loopback HTTPS port is published. The UI checks three endpoints on load, every 30 seconds while active and on manual refresh. It uses the operating system's light or dark theme. The PostgreSQL container has its own volume and never connects to a host database.
+Open [your account](https://localhost:8443/) or [gateway health](https://localhost:8443/status). Only the loopback HTTPS port is published. The health page checks three endpoints on load, every 30 seconds while active and on manual refresh. It uses the operating system's light or dark theme. PostgreSQL uses its own volume and never connects to a host database.
 
 Caddy issues a local certificate. A browser without the local CA will warn. To check TLS without changing machine trust, copy the public CA certificate and use it for one request. Keep the private CA key inside the volume.
 
@@ -23,7 +23,26 @@ docker compose cp frontend:/data/caddy/pki/authorities/local/root.crt ./nexus-lo
 curl --cacert nexus-local.crt https://localhost:8443/health/ready
 ```
 
-Alternatively use the development server below for browser work. The verification script trusts only the temporary stack's CA for its local checks. No script installs certificates into the OS.
+If Windows curl reports unknown revocation status for this development CA, Python can verify the local certificate chain and hostname with the same public CA.
+
+```sh
+python -c "import ssl, urllib.request as u; print(u.urlopen('https://localhost:8443/health/ready', context=ssl.create_default_context(cafile='nexus-local.crt')).status)"
+```
+
+Use Compose HTTPS for identity. The Vite proxy below supports health checks only. The verification script checks the temporary CA with Python and uses an isolated Chrome context for the self-signed site. No script installs certificates into the OS.
+
+### Try an account
+
+1. Choose **Create account** and use a test address and a unique 12–128 character password.
+2. Read the local mailbox from the project root. Replace the address below with the one you used. Open the returned link in a new tab, select **Verify email** and sign in.
+
+   ```sh
+   docker compose exec -T backend python -m app.auth.inbox alice@example.org verify
+   ```
+
+3. Create an organization and project. Sign in from another browser profile to try session revocation. **Forgot password?** uses the same mailbox command with `reset` in place of `verify`. For API invitations, use `invite` with the recipient's verified account.
+
+The mailbox stores the latest link per address and purpose in the backend container's temporary memory. Restarting that container clears it. Anyone with Docker access can read it. Use synthetic accounts, keep links private and request another challenge if needed. No external email is sent. Member administration, invitations, edits and archives are available through the [management API](docs/API_SPECIFICATION.md). Full administration screens are planned for Phase 7.
 
 | Probe | Checks | Success | Dependency failure |
 | --- | --- | --- | --- |
@@ -33,12 +52,14 @@ Alternatively use the development server below for browser work. The verificatio
 
 ### Configuration and lifecycle
 
-- The setup script creates an ignored .env once, using independent random secrets. The blank template documents its keys. Set NEXUS_PORT to a free port before starting if 8443 is occupied. Keep .env with the corresponding database volume. Changing a value alone does not rotate an initialized database password.
+- The setup script creates an ignored .env and appends missing keys on upgrades. Run it again after Phase 1. It preserves existing values. The blank template documents the keys. Set NEXUS_PORT to a free port before starting if 8443 is occupied. Keep .env with the corresponding database volume. Changing a value alone does not rotate an initialized database password.
 - The one-shot migrate service runs `alembic upgrade head` before API startup. To inspect the revision use `docker compose run --rm migrate alembic current`. Use `docker compose run --rm migrate alembic upgrade head` for a manual upgrade. The application role has read access to the version marker. The baseline creates no business tables.
 - `docker compose down` stops the stack and keeps the PostgreSQL and local TLS volumes. Redis is ephemeral. Keep volume removal out of routine shutdown.
 - This Compose file is development-only. Do not expose it publicly. Production configuration and release rehearsal belong to Phase 11.
 
-## Verify the complete foundation
+## Verify Phase 2
+
+The browser harness uses installed Google Chrome, Node 26.15.1 on PATH and the locked frontend packages. Run `npm ci --engine-strict` in `apps/frontend` first on a clean checkout. Return to the repository root.
 
 ```sh
 python scripts/verify.py

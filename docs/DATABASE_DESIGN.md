@@ -1,6 +1,6 @@
 # PostgreSQL design
 
-Phase 1 introduces only the Alembic revision marker and a runtime role. All business relations in this diagram remain proposed. Use Alembic for every schema change.
+Alembic revision `0002_identity` follows `0001_foundation`. It implements the identity, session, throttle, organization, project and audit tables in `apps/backend/migrations/versions/0002_identity.py`. Session and audit event tables allow the runtime role to insert and read only. Gateway keys and subsequent gateway tables remain proposed. Downgrading this revision drops identity and tenant data. Rehearse rollback only in the isolated verifier.
 
 The PostgreSQL 18 image initializes a standalone nexus_app role on a fresh volume. The separate migration identity applies 0001_foundation and grants SELECT on alembic_version to nexus_app. Downgrading to base removes the grant. Readiness compares the returned version to the packaged head. Mount the PostgreSQL 18 volume at /var/lib/postgresql per the [official image instructions](https://hub.docker.com/_/postgres).
 
@@ -51,7 +51,7 @@ Each tenant row carries org_id. Expose UNIQUE(org_id, id) on scoped parents and 
 | session_events | Family ID, event type, occurrence time and request ID. Append logout, revocation and reuse detection in the family transaction. Keep these user-level events out of organization audit views. Purge with expired family history. |
 | refresh_tokens | family_id references user_sessions, unique digest, expires_at, consumed_at and revoked_at optional, optional unique predecessor_id within the same family. One live successor per family. Retain consumed rows for replay detection. |
 | refresh_rate_limits | PostgreSQL counters by keyed digest of trusted address or family and window start. Unique (scope, subject_digest, window_start), nonnegative count and indexed expiry for bounded cleanup. No raw credentials or addresses. |
-| action_tokens | user_id, purpose (verify or reset), unique digest, expires_at, optional used_at. Consume once under lock. |
+| action_tokens | user_id, email_canonical, purpose (verify or reset), unique digest, expires_at, optional used_at. A verification challenge binds a pending name and password hash to that registration. Consuming it clears competing pending values under the user lock. |
 | organizations | unique slug, name, status. Create owner membership in the same transaction. |
 | organization_memberships | unique (org_id, user_id), role, joined_at. Index (user_id, org_id). Serialize owner changes on organization row. |
 | organization_invitations | email_canonical, role, inviter_id, unique digest, expires_at, state. One pending invite per org and email via partial index. Close expired records before reissue. |

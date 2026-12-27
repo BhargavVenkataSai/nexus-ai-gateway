@@ -4,12 +4,22 @@ from pathlib import Path
 from secrets import token_hex
 
 root = Path(__file__).resolve().parents[1]
-try:
-    with (root / ".env").open("x", encoding="utf-8") as env:
-        for name in ("POSTGRES_PASSWORD", "APP_DB_PASSWORD", "REDIS_PASSWORD"):
-            env.write(f"{name}={token_hex(32)}\n")
-        env.write("NEXUS_PORT=8443\n")
-except FileExistsError:
-    print("Keeping existing .env")
-else:
-    print("Created local .env with independent random credentials")
+path = root / ".env"
+existing = path.read_text(encoding="utf-8") if path.exists() else ""
+names = {line.partition("=")[0].strip() for line in existing.splitlines()}
+keys = (
+    "POSTGRES_PASSWORD",
+    "APP_DB_PASSWORD",
+    "REDIS_PASSWORD",
+    "JWT_SECRET",
+    "IDENTITY_SECRET",
+)
+missing = [f"{name}={token_hex(32)}" for name in keys if name not in names]
+if "NEXUS_PORT" not in names:
+    missing.append("NEXUS_PORT=8443")
+if missing:
+    with path.open("a", encoding="utf-8") as env:
+        if existing and not existing.endswith("\n"):
+            env.write("\n")
+        env.write("\n".join(missing) + "\n")
+print("Local configuration ready. Existing values preserved.")

@@ -1,6 +1,6 @@
 # Verification strategy
 
-The Phase 1 workflow calls scripts/verify.py for isolated builds, tests, TLS and failure recovery. It generates disposable credentials, applies the migration, tests downgrade and upgrade and exercises actual Redis and PostgreSQL outages. Frontend tests cover the initial, unavailable, disconnected and recovered states. See [progress](PROGRESS.md) for executed evidence. The rest of this plan describes future coverage.
+Phase 2 extends `scripts/verify.py` with disposable identity, session and tenant tests, a headless Chrome flow and `scripts/outages.py`. The latter uses the disposable signing key to create an already-expired ten-minute access token for a real session. It verifies rejection through Caddy and presents the cookie for refresh while Redis is stopped. No clock override is exposed in the application. Gateway key revocation and inference checks start in later phases. See [progress](PROGRESS.md) for executed evidence.
 
 ## Test layers
 

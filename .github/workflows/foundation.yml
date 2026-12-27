@@ -27,7 +27,15 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
           python3 scripts/audit.py --gitleaks "$RUNNER_TEMP/gitleaks"
-      - name: Verify clean builds, PostgreSQL migrations, Redis and HTTPS ingress
+      - name: Use pinned Node for Chrome checks
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install locked browser harness
+        run: npm ci --engine-strict --no-fund --no-audit
+        working-directory: apps/frontend
+      - name: Verify builds, browser, tenancy, migrations and outages through HTTPS
         run: python3 scripts/verify.py
       - name: Record the verified revision
         run: |

@@ -1,6 +1,8 @@
 # Nexus AI Gateway architecture
 
-**Phase 1 boundary.** Implemented local path from the browser through Caddy to FastAPI health probes, PostgreSQL and Redis. Diagrams below show the target product. No identity, inference or accounting functions are active. Start with the [roadmap](IMPLEMENTATION_PLAN.md), [decision record](DECISIONS.md) and [inspection report](PROGRESS.md).
+**Phase 2 boundary.** Caddy serves the account app at / and health at /status. It proxies /api/v1 and /health directly to FastAPI and replaces the client address header at ingress. The backend has no published port. PostgreSQL owns identities, tenant state, audits and refresh throttles. Redis limits new authentication and invitation attempts. The API checks each route's dependencies independently so a failed general readiness check cannot block access revocation.
+
+The browser holds access tokens in memory, serializes cookie rotations using Web Locks and loads tenant data under organization-specific query keys. A development mailbox delivers links through a private temporary filesystem. See the [local walkthrough](../README.md), [decision record](DECISIONS.md) and [verification evidence](PROGRESS.md). The diagrams below include planned inference and accounting services.
 
 The current Compose stack binds only localhost HTTPS. Caddy serves the React build and forwards all three /health paths. The API container health check uses liveness so general readiness failures do not remove the access route. A one-shot migration container runs first. The API opens async pools during lifespan, uses concurrent two-second dependency checks and releases clients on shutdown. Recovery remains disabled.
 

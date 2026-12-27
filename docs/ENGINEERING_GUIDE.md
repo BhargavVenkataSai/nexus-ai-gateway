@@ -1,6 +1,14 @@
 # Engineering guide
 
-Phase 0 produced the design. Phase 1 built the health path below. Subsequent sections remain study notes for future implementation. See the [interview questions](INTERVIEW_PREPARATION.md).
+The working scope includes health, identity and tenancy. Later gateway sections remain study notes. See the [interview questions](INTERVIEW_PREPARATION.md).
+
+## Trace a session
+
+Start at `apps/frontend/src/services/account.ts`. A Web Lock serializes cookie changes across tabs. The API checks Origin and a non-simple header in `apps/backend/app/main.py`. In `app/api/accounts.py`, follow refresh from the separately committed counters through the user and family locks. Returning 401 before the replay transaction commits would undo the revocation. The concurrency test in `apps/backend/tests/test_identity.py` uses the winning response to prove that both credentials stop working after replay.
+
+## Trace a role change
+
+In `apps/backend/app/api/tenants.py`, follow scoped, modify and audit. Locking a single member row would let two owners both observe the other owner and leave simultaneously. Serializing on their shared organization row forces the second request to observe the committed change. Run `python scripts/verify.py` to exercise this with PostgreSQL as well as stale inviter authority and foreign cursors.
 
 ## 0 · Reason from one request
 

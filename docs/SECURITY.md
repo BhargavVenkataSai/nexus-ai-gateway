@@ -1,6 +1,12 @@
 # Security design and threat model
 
-Phase 1 uses loopback TLS, a private data network, a restricted API database identity, generated local credentials, safe response envelopes and non-root application containers. The remaining authentication, authorization and business controls below are planned. No full security assessment has been performed. Protected assets include user identities, organization membership, prompt content, provider credentials, key material, billing integrity and operational data. Treat clients, browser input, provider output and forwarded headers as untrusted.
+Phase 2 adds identity and organization controls to loopback TLS, private store networking, generated secrets and the restricted runtime database role. Gateway features remain planned. No full security assessment has been performed. Treat clients, browser input, provider output and forwarded headers as untrusted.
+
+For local use, Caddy overwrites X-Nexus-Client-IP with its immediate peer. Keep the backend port private. Redis counts 60 attempts per address and 10 per subject per action in 60-second windows. Link redemption uses a digest of the challenge or the verified recipient. PostgreSQL separately counts 120 refresh attempts per address and 20 per recognized family per minute. Requests without a valid cookie still consume address capacity. Failed logins use an Argon2id comparison even for unknown accounts.
+
+The development mailbox is accessible from Docker and disappears on backend restart. Use synthetic addresses. Keep link fragments and cookies out of logs, screenshots and tickets. The console removes the fragment before rendering and requires an explicit action to redeem it. The local single-process adapter does not offer durable delivery, retries, external SMTP or automated retention of event history.
+
+Each Redis rate check has a two-second deadline without automatic retries. Database connection attempts have a three-second timeout. On a storage error a valid logout request clears the browser cookie and reports 503. The caller can retry revocation through the session list after recovery.
 
 ## Authorization matrix
 

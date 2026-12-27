@@ -21,11 +21,18 @@ https://localhost:8443 {
     handle /health/ready/access {
         reverse_proxy backend:8000
     }
+    handle /api/v1/* {
+        reverse_proxy backend:8000 {
+            header_up X-Nexus-Client-IP {remote_host}
+        }
+    }
     handle /health/* {
         reverse_proxy backend:8000
     }
     handle {
         root * /srv
+        @pages path /register /forgot /status
+        rewrite @pages /index.html
         file_server
     }
 }

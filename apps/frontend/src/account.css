@@ -1,0 +1,24 @@
+.identity { padding-block:clamp(28px,7vh,80px); overflow-wrap:anywhere; }
+.brand-mark { font: bold 21px/32px system-ui; width:32px; border-radius:9px; background:var(--brand); color:white; text-align:center; }
+.identity a,header a,.identity summary { color:color-mix(in srgb,var(--brand),var(--ink) 36%); font-size:14px; font-weight:600; cursor:pointer; }
+.identity a:hover, header a:hover { text-decoration:underline; }
+.account-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); gap:22px; align-items:start; margin-top:24px; }
+.card { border:1px solid var(--line); background:var(--panel); border-radius:16px; padding:clamp(20px,4vw,32px); display:grid; gap:20px; box-shadow:0 5px 18px #15204906; }
+.access { max-width:420px; margin:auto; }
+.identity p,.identity small { color:var(--muted); font-size:14px; }
+.identity small { display:block; font-size:13px; font-weight:400; margin-top:4px; }
+.identity [role=alert] { color:var(--issue); }
+.identity h2,.identity h3,.identity summary,.notice,.identity .row { display:flex; align-items:center; gap:10px; }
+.identity h2 { font-size:19px; font-weight:650; letter-spacing:-.03em; }
+.identity .row { justify-content:space-between; flex-wrap:wrap; }
+.identity h3,.row + .row { padding-top:20px; border-top:1px solid var(--line); }
+.identity form { display:grid; gap:16px; }
+.identity summary { min-height:36px; }
+.identity details[open] form { margin-top:14px; }
+.identity label,.identity strong { font-size:14px; font-weight:600; }
+.identity input,.identity select { margin-top:7px; display:block; width:100%; padding:10px 12px; background:var(--bg); border:1px solid var(--line); border-radius:8px; color:var(--ink); font-size:16px; font-weight:400; }
+.identity :focus-visible { outline:2px solid var(--brand); outline-offset:3px; }
+.identity .primary { background:var(--brand); color:white; border:none; min-height:44px; }
+.identity .primary:hover { background:#4035b9; }
+.identity .notice { padding:14px; margin:0 auto 18px; max-width:420px; background:var(--tint); color:var(--ok); border-radius:10px; }
+.card, .identity label, .identity form, .identity input { min-width:0; }

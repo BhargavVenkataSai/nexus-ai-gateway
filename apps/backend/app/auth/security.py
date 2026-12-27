@@ -1,0 +1,161 @@
+import asyncio
+import hmac
+import os
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import jwt
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, ConfigDict, EmailStr
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.auth.inbox import LocalInbox
+from app.db.queries import Row, one
+
+COOKIE = "__Host-nexus-refresh"
+ISSUER = "nexus"
+AUDIENCE = "nexus-console"
+ACCESS_SECONDS = 600
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class Address(Input):
+    email: EmailStr
+
+    @property
+    def canonical(self) -> str:
+        return self.email.lower()
+
+
+class Security:
+    def __init__(self) -> None:
+        self.origin = f"https://localhost:{int(os.environ['NEXUS_PORT'])}"
+        self.inbox = LocalInbox(self.origin)
+        self.key = bytes.fromhex(os.environ["JWT_SECRET"])
+        self.pepper = bytes.fromhex(os.environ["IDENTITY_SECRET"])
+        if min(len(self.key), len(self.pepper)) < 32 or self.key == self.pepper:
+            raise RuntimeError("Independent 256-bit secrets required")
+        self.hasher = PasswordHasher(time_cost=3, memory_cost=32768, parallelism=1)
+        self.workers = asyncio.Semaphore(2)
+        self.dummy = self.hasher.hash(os.urandom(32))
+
+    async def password_hash(self, password: str) -> str:
+        async with self.workers:
+            return await asyncio.to_thread(self.hasher.hash, password)
+
+    async def matches(self, password: str, stored: str) -> bool:
+        async with self.workers:
+            try:
+                return await asyncio.to_thread(self.hasher.verify, stored, password)
+            except VerifyMismatchError:
+                return False
+
+    def digest(self, purpose: str, value: str) -> str:
+        return hmac.digest(self.pepper, f"{purpose}:{value}".encode(), "sha256").hex()
+
+    def access(self, user: Row, sid: UUID) -> str:
+        now = datetime.now(UTC)
+        return jwt.encode(
+            dict(
+                sub=str(user["id"]),
+                sid=str(sid),
+                ver=user["session_version"],
+                purpose="access",
+                jti=str(uuid4()),
+                iss=ISSUER,
+                aud=AUDIENCE,
+                iat=now,
+                exp=now + timedelta(seconds=ACCESS_SECONDS),
+            ),
+            self.key,
+            algorithm="HS256",
+        )
+
+    def claims(self, authorization: str) -> Row:
+        scheme, _, token = authorization.partition(" ")
+        try:
+            if scheme.lower() != "bearer":
+                raise ValueError
+            data = jwt.decode(
+                token,
+                self.key,
+                algorithms=["HS256"],
+                issuer=ISSUER,
+                audience=AUDIENCE,
+                options={
+                    "require": ["sub", "sid", "ver", "iat", "exp", "jti", "purpose"],
+                    "strict_aud": True,
+                },
+            )
+            if data["purpose"] != "access" or data["exp"] - data["iat"] != ACCESS_SECONDS:
+                raise ValueError
+            return dict(uid=UUID(data["sub"]), sid=UUID(data["sid"]), ver=int(data["ver"]))
+        except (jwt.InvalidTokenError, ValueError, TypeError, AttributeError):
+            raise HTTPException(401) from None
+
+
+def security(r: Request) -> Security:
+    sec: Security = r.app.state.security
+    return sec
+
+
+async def actor(r: Request, db: AsyncConnection, exclusive: bool = False) -> Row:
+    claims = security(r).claims(r.headers.get("authorization", ""))
+    user = await one(
+        db,
+        """SELECT id,name,email_canonical AS email FROM users
+        WHERE id=:uid AND verified_at IS NOT NULL AND disabled_at IS NULL
+        AND session_version=:ver """
+        + ("FOR UPDATE" if exclusive else "FOR SHARE"),
+        **claims,
+    )
+    if not user or not await one(
+        db,
+        """SELECT id FROM user_sessions
+        WHERE user_id=:uid AND id=:sid AND session_version=:ver AND revoked_at IS NULL
+        AND expires_at>clock_timestamp() FOR SHARE""",
+        **claims,
+    ):
+        raise HTTPException(401)
+    return user | {"sid": claims["sid"]}
+
+
+async def page(
+    r: Request, db: AsyncConnection, scope: str, query: str, sort: str = "created_at", **params: Any
+) -> Row:
+    # Only static server query fragments enter the SQL. Bind every client value.
+    cursor = r.query_params.get("cursor")
+    key = security(r).digest("cursor", scope)
+    try:
+        limit = int(r.query_params.get("limit", "25"))
+        if not 1 <= limit <= 100 or set(r.query_params) - {"limit", "cursor"}:
+            raise ValueError
+        after = ""
+        if cursor is not None:
+            data = jwt.decode(cursor, key, algorithms=["HS256"])
+            params.update(ts=datetime.fromisoformat(data["ts"]), last=UUID(data["last"]))
+            after = f"WHERE ({sort},id)<(:ts,:last)"
+    except (ValueError, jwt.InvalidTokenError, KeyError):
+        raise HTTPException(422) from None
+    from sqlalchemy import text
+
+    result = await db.execute(
+        text(f"""SELECT * FROM ({query}) items {after}
+        ORDER BY {sort} DESC,id DESC LIMIT :take"""),
+        params | {"take": limit + 1},
+    )
+    rows = [dict(item) for item in result.mappings()]
+    following = None
+    if len(rows) > limit:
+        rows.pop()
+        last = rows[-1]
+        following = jwt.encode(
+            {"ts": last[sort].isoformat(), "last": str(last["id"])}, key, algorithm="HS256"
+        )
+    return dict(items=rows, next_cursor=following)
