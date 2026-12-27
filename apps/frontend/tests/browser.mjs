@@ -44,7 +44,12 @@ try {
   await see('Check the local inbox for your verification link.')
   stage = 'verify and sign in'
   await openLink('verify')
+  await field('Password', randomUUID())
   await click('Verify email')
+  await see('Check the password and link from the same registration. If the link expired, register again.')
+  await field('Password', password)
+  await click('Verify email')
+  await see('Address verified. You can now sign in.')
   await signIn(password)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
   stage = 'organization and project'

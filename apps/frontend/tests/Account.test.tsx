@@ -16,6 +16,18 @@ test('validates before submitting credentials', async () => {
   expect(send).not.toHaveBeenCalled()
 })
 
+test('verification requires the registration password before submitting', async () => {
+  const send = vi.fn()
+  vi.stubGlobal('fetch', send)
+  render(<MemoryRouter><AccessForm mode="verify" done={vi.fn()} /></MemoryRouter>)
+  const password = screen.getByLabelText('Password')
+  expect(password.getAttribute('type')).toBe('password')
+  expect(password.getAttribute('autocomplete')).toBe('current-password')
+  fireEvent.click(screen.getByRole('button', { name: 'Verify email' }))
+  expect(await screen.findByText('Use at least 12 characters.')).toBeTruthy()
+  expect(send).not.toHaveBeenCalled()
+})
+
 test('removes fragment before any redemption request', () => {
   const token = 'x'.repeat(43)
   history.replaceState(null, '', '/#reset=' + token)

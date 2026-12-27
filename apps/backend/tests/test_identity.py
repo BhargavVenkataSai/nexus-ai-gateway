@@ -41,7 +41,7 @@ async def test_auth_headers(client: AsyncClient) -> None:
     challenge = {"token": secrets.token_urlsafe(32)}
     paths = {
         "register": creds | {"name": "Test"},
-        "verify": challenge,
+        "verify": challenge | {"password": creds["password"]},
         "login": creds,
         "refresh": {},
         "logout": {},
@@ -72,6 +72,79 @@ async def test_auth_headers(client: AsyncClient) -> None:
 
 @pytest.mark.integration
 @pytest.mark.anyio
+@pytest.mark.parametrize("owner_first", [True, False], ids=["re-registration", "unsolicited"])
+async def test_verification_binds_registration(client: AsyncClient, owner_first: bool) -> None:
+    c = client
+    owner = credentials()
+    email = owner["email"]
+    stranger = {"email": email, "password": secrets.token_urlsafe(24)}
+
+    async def register(creds: dict[str, str], name: str) -> str:
+        result = await c.post("auth/register", json=creds | {"name": name})
+        assert result.status_code == 202 and result.json() == {"status": "accepted"}
+        return link(email, "verify")
+
+    if owner_first:
+        original = await register(owner, "Mailbox owner")
+    unsolicited = await register(stranger, "Stranger")
+    # The mailbox owner opens the other person's link. Neither the link alone
+    # nor the owner's password can authorize the stranger's registration.
+    missing = await c.post("auth/verify", json={"token": unsolicited})
+    assert missing.status_code == 422 and unsolicited not in missing.text
+    mismatch = await c.post(
+        "auth/verify", json={"token": unsolicited, "password": owner["password"]}
+    )
+    assert mismatch.status_code == 400 and mismatch.json()["error"]["code"] == "invalid_challenge"
+    assert (await c.post("auth/login", json=stranger)).status_code == 401
+    if not owner_first:
+        original = await register(owner, "Mailbox owner")
+    assert original != unsolicited
+    proof = {"token": original, "password": owner["password"]}
+    wrong = await c.post("auth/verify", json=proof | {"password": stranger["password"]})
+    assert wrong.status_code == 400
+    async with app.state.engine.begin() as db:
+        state = await one(
+            db,
+            """SELECT count(*) AS pending FROM action_tokens t
+            JOIN users u ON u.id=t.user_id WHERE t.email_canonical=:e
+            AND u.verified_at IS NULL AND t.used_at IS NULL AND t.pending_hash IS NOT NULL""",
+            e=email,
+        )
+    assert state["pending"] == 2
+    verified = await c.post("auth/verify", json=proof)
+    assert verified.status_code == 204
+    stale = await c.post(
+        "auth/verify", json={"token": unsolicited, "password": stranger["password"]}
+    )
+    assert stale.status_code == 400
+    rejected = await c.post("auth/login", json=stranger)
+    assert rejected.status_code == 401
+    signed_in = await c.post("auth/login", json=owner)
+    assert signed_in.status_code == 200 and signed_in.json()["user"]["name"] == "Mailbox owner"
+    print(
+        "missing/mismatches/retry/stale, stranger/owner login",
+        [r.status_code for r in (missing, mismatch, wrong, verified, stale, rejected, signed_in)],
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_verification_throttle(client: AsyncClient) -> None:
+    creds = credentials()
+    assert (await client.post("auth/register", json=creds | {"name": "Owner"})).status_code == 202
+    proof = {"token": link(creds["email"], "verify"), "password": creds["password"]}
+    for _ in range(10):
+        wrong = await client.post(
+            "auth/verify", json=proof | {"password": secrets.token_urlsafe(24)}
+        )
+        assert wrong.status_code == 400
+    limited = await client.post("auth/verify", json=proof)
+    assert limited.status_code == 429 and int(limited.headers["retry-after"]) > 0
+    assert (await client.post("auth/login", json=creds)).status_code == 401
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
 async def test_authentication(client: AsyncClient, caplog: pytest.LogCaptureFixture) -> None:
     c = client
     email = address()
@@ -86,14 +159,14 @@ async def test_authentication(client: AsyncClient, caplog: pytest.LogCaptureFixt
     assert (await c.post("auth/register", data=data)).status_code == 415
     assert (await c.post("auth/register", json=data)).status_code == 202
     assert (await c.post("auth/login", json=creds)).status_code == 401
-    expired = {"token": link(email, "verify")}
+    expired = {"token": link(email, "verify"), "password": creds["password"]}
     async with app.state.engine.begin() as db:
         await run(db, "UPDATE action_tokens SET expires_at=now() WHERE email_canonical=:e", e=email)
     rejected = await c.post("auth/verify", json=expired)
     assert rejected.status_code == 400
     assert (await c.post("auth/login", json=creds)).status_code == 401
     assert (await c.post("auth/register", json=data)).status_code == 202
-    verify = {"token": link(email, "verify")}
+    verify = {"token": link(email, "verify"), "password": creds["password"]}
     verification = [rejected.status_code] + [
         (await c.post("auth/verify", json=verify)).status_code for _ in range(2)
     ]

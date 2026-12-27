@@ -15,14 +15,14 @@ Phase 2 implements the three health probes, identity and organization operations
 
 All paths in this section are relative to `/api/v1`. Braces denote path parameters. The organization prefix O is `/organizations/{org_id}` and P is `O/projects/{project_id}`.
 
-Use `Content-Type: application/json`, `X-Nexus-CSRF: 1` and the exact Origin `https://localhost:8443` (or the configured port) for auth POSTs. Send `{}` for refresh and logout. Passwords take 12–128 characters. Verification and reset use `token` and reset also takes `password`. Both login and refresh return the user projection (id, name, email) alongside access_token and expires_in. Use `Authorization: Bearer <access_token>` on management requests.
+Use `Content-Type: application/json`, `X-Nexus-CSRF: 1` and the exact Origin `https://localhost:8443` (or the configured port) for auth POSTs. Send `{}` for refresh and logout. Passwords take 12–128 characters. Verification and reset both require `token` and `password` in the JSON body. Verification checks the password chosen during that registration. Reset sets a new password. Both login and refresh return the user projection (id, name, email) alongside access_token and expires_in. Use `Authorization: Bearer <access_token>` on management requests.
 
 Names take 1–80 characters. Slugs take 2–63 lowercase alphanumeric characters with optional single hyphens between groups. Organization and project PATCH take both name and slug. Membership PATCH takes role. Send the quoted version from the item or ETag in `If-Match`, for example `"1"`. Membership IDs are user IDs. Lists take only limit and cursor. All tenant writes append an audit event in the same transaction.
 
 | Method and path | Input and result |
 | --- | --- |
 | POST /auth/register | email, password and name. Return generic 202 and send verification challenge. |
-| POST /auth/verify | Single-use token in body. Verify address and return 204. |
+| POST /auth/verify | Required `token` (32–128 characters) and `password`. Return 204 only for the matching pending registration. Sign in separately. |
 | POST /auth/login | email and password. Return 200 with access_token, expires_in and user. Set secure refresh cookie. |
 | POST /auth/refresh, POST /auth/logout | PostgreSQL only. Require a secure cookie and CSRF checks. Refresh accepts a valid refresh cookie even after access JWT expiry. Rotate it and return 200 with access_token and expires_in. Logout revokes the family, clears the cookie and returns 204. |
 | POST /auth/password/forgot, POST /auth/password/reset | Email produces uniform 202. Token and new password consume the challenge and revoke sessions with 204. |
@@ -35,6 +35,8 @@ Names take 1–80 characters. Slugs take 2–63 lowercase alphanumeric character
 | POST /invitations/accept | Verified user submits matching single-use token. Return membership. |
 | GET or POST O/projects, GET, PATCH or DELETE P | List or create by name and slug, read, edit or archive. |
 | GET O/audit | Owners and administrators can read scoped action, actor, target, optional role, request ID and event timestamps. |
+
+Verification links expire after 30 minutes. If several registrations share an unverified address, each link accepts only its own password. Success activates that registration's name and password and invalidates outstanding links. Missing or malformed fields return 422. A wrong password, expired link or used link returns 400 with `invalid_challenge`. A mismatch leaves the link usable until expiry. Each well-formed attempt counts toward both verification limits. Exceeding either returns 429 with `Retry-After`. Redis unavailability returns 503.
 
 ### Planned gateway management
 

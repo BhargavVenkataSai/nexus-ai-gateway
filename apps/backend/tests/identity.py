@@ -28,7 +28,8 @@ async def account(c: AsyncClient, creds: dict[str, str] | None = None) -> Respon
     creds = creds or credentials()
     email = creds["email"]
     assert (await c.post("auth/register", json=creds | {"name": "Alice"})).status_code == 202
-    assert (await c.post("auth/verify", json={"token": link(email, "verify")})).status_code == 204
+    proof = {"token": link(email, "verify"), "password": creds["password"]}
+    assert (await c.post("auth/verify", json=proof)).status_code == 204
     result = await c.post("auth/login", json=creds)
     assert result.status_code == 200
     return result

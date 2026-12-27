@@ -5,7 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Activity, ArrowRight, MailCheck } from 'lucide-react'
 import { Button } from './components/ui/button'
-import { api, auth, message, takeLink, useAccount } from './services/account'
+import { api, auth, Failure, message, takeLink, useAccount } from './services/account'
 import { Workspace } from './Workspace'
 
 const link = takeLink()
@@ -22,7 +22,8 @@ type Mode = keyof typeof screens
 export function AccessForm({ mode, done }: { mode: Mode, done: (notice: string) => void }) {
   const [error, setError] = useState('')
   const email = ['register','login','forgot'].includes(mode)
-  const password = ['register','login','reset'].includes(mode)
+  const password = ['register','login','verify','reset'].includes(mode)
+  const existingPassword = mode === 'login' || mode === 'verify'
   const schema = z.object({
     name: mode === 'register' ? z.string().trim().min(1, 'Enter your name.').max(80) : z.never().optional(),
     email: email ? z.email('Enter a valid email address.') : z.never().optional(),
@@ -49,10 +50,16 @@ export function AccessForm({ mode, done }: { mode: Mode, done: (notice: string) 
         verify: 'Address verified. You can now sign in.',
         login: '', invite: 'Invitation accepted.',
       }[mode])
-    } catch (err) { setError(message(err)) }
+    } catch (err) {
+      setError(mode === 'verify' && err instanceof Failure && err.status === 400
+        ? 'Check the password and link from the same registration. If the link expired, register again.'
+        : message(err))
+    }
   })
   return <section className="card access">
     <h1>{title}</h1>
+    {mode === 'verify' && <p>Enter the password you chose when you registered.
+      If you didn’t request this link, close this page.</p>}
     <form onSubmit={submit} noValidate>
       {mode === 'register' && <label>Name
         <input autoComplete="name" {...register('name')} />
@@ -63,10 +70,10 @@ export function AccessForm({ mode, done }: { mode: Mode, done: (notice: string) 
         {errors.email && <small role="alert">{errors.email.message}</small>}
       </label>}
       {password && <label>Password
-        <input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+        <input type="password" autoComplete={existingPassword ? 'current-password' : 'new-password'}
           {...register('password')} />
         {errors.password ? <small role="alert">{errors.password.message}</small> :
-          mode !== 'login' && <small>Use 12–128 characters.</small>}
+          !existingPassword && <small>Use 12–128 characters.</small>}
       </label>}
       {mode === 'login' && <Link to="/forgot">Forgot password?</Link>}
       {error && <p role="alert">{error}</p>}

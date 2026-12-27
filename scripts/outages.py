@@ -89,7 +89,8 @@ class Browser:
 
     def account(self, compose):
         self.call("POST", "auth/register", 202, self.creds | {"name": "Test"})
-        self.call("POST", "auth/verify", 204, self.link(compose, "verify"))
+        proof = self.link(compose, "verify") | {"password": self.creds["password"]}
+        self.call("POST", "auth/verify", 204, proof)
         return self.call("POST", "auth/login", 200, self.creds)["user"]["id"]
 
 

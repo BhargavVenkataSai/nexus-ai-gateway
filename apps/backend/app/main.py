@@ -135,8 +135,17 @@ async def request_context(request: Request, call_next: RequestResponseEndpoint) 
         response = failure(request, 503)
         if request.url.path == "/api/v1/auth/logout" and request.method == "POST":
             accounts.clear(response)
-    except Exception:
-        # Never propagate driver errors or request data into public responses or logs.
+    except Exception as error:
+        # Exception text and tracebacks may include credentials or driver parameters.
+        logger.error(
+            json.dumps(
+                {
+                    "event": "unexpected_error",
+                    "request_id": request_id,
+                    "exception_class": type(error).__name__,
+                }
+            )
+        )
         response = JSONResponse({"status": "error"}, status_code=500)
     response.headers["X-Request-ID"] = request_id
     response.headers["Cache-Control"] = "no-store"

@@ -34,7 +34,7 @@ Use Compose HTTPS for identity. The Vite proxy below supports health checks only
 ### Try an account
 
 1. Choose **Create account** and use a test address and a unique 12–128 character password.
-2. Read the local mailbox from the project root. Replace the address below with the one you used. Open the returned link in a new tab, select **Verify email** and sign in.
+2. Read the local mailbox from the project root. Replace the address below with the one you used. Open the returned link in a new tab, enter the password from that registration, select **Verify email** and sign in. Ignore links you did not request.
 
    ```sh
    docker compose exec -T backend python -m app.auth.inbox alice@example.org verify

@@ -1,7 +1,7 @@
 import asyncio
 from datetime import UTC, datetime
 from secrets import token_urlsafe
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -29,7 +29,7 @@ class Challenge(Input):
     token: SecretStr = Field(min_length=32, max_length=128)
 
 
-class Reset(Challenge):
+class PasswordChallenge(Challenge):
     password: Password
 
 
@@ -93,20 +93,29 @@ async def forgot(r: Request, body: Address) -> Row:
     return {"status": "accepted"}
 
 
-async def redeem(r: Request, body: Challenge) -> None:
+async def redeem(r: Request, body: PasswordChallenge, purpose: Literal["verify", "reset"]) -> None:
     sec = security(r)
-    purpose = "reset" if isinstance(body, Reset) else "verify"
     digest = sec.digest(purpose, body.token.get_secret_value())
     await throttle(r, purpose, digest)
-    pwd = (
-        await sec.password_hash(body.password.get_secret_value())
-        if isinstance(body, Reset)
-        else None
-    )
+    password = body.password.get_secret_value()
+    # Keep Argon2 work outside the transaction. Recheck the exact hash under lock below.
+    if purpose == "verify":
+        async with r.app.state.engine.connect() as db:
+            pending = await one(
+                db,
+                """SELECT pending_hash FROM action_tokens WHERE digest=:d AND purpose='verify'
+                AND used_at IS NULL AND expires_at>clock_timestamp()""",
+                d=digest,
+            )
+        pwd = pending.get("pending_hash")
+        if not await sec.matches(password, pwd or sec.dummy) or not pwd:
+            raise HTTPException(400)
+    else:
+        pwd = await sec.password_hash(password)
     async with r.app.state.engine.begin() as db:
         user = await one(
             db,
-            """SELECT u.id,u.verified_at,t.pending_hash,t.pending_name
+            """SELECT u.id,u.verified_at
             FROM users u JOIN action_tokens t ON t.user_id=u.id
             WHERE u.email_canonical=t.email_canonical AND u.disabled_at IS NULL
             AND t.digest=:d AND t.purpose=:p FOR UPDATE OF u""",
@@ -116,12 +125,16 @@ async def redeem(r: Request, body: Challenge) -> None:
         if not user or (user["verified_at"] is None) != (purpose == "verify"):
             raise HTTPException(400)
         uid = user["id"]
-        if not await one(
+        token = await one(
             db,
-            """SELECT id FROM action_tokens WHERE digest=:d AND used_at IS NULL
-            AND expires_at>clock_timestamp() FOR UPDATE""",
+            """SELECT pending_hash,pending_name FROM action_tokens
+            WHERE digest=:d AND user_id=:uid AND purpose=:purpose
+            AND used_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE""",
             d=digest,
-        ):
+            uid=uid,
+            purpose=purpose,
+        )
+        if not token or (purpose == "verify" and token["pending_hash"] != pwd):
             raise HTTPException(400)
         await run(
             db,
@@ -129,7 +142,7 @@ async def redeem(r: Request, body: Challenge) -> None:
             WHERE user_id=:uid AND used_at IS NULL""",
             uid=uid,
         )
-        if pwd:
+        if purpose == "reset":
             await run(
                 db,
                 """UPDATE users SET password_hash=:pwd, session_version=session_version+1
@@ -152,19 +165,19 @@ async def redeem(r: Request, body: Challenge) -> None:
                 """UPDATE users SET verified_at=now(),password_hash=:pwd,name=:name
                 WHERE id=:uid""",
                 uid=uid,
-                pwd=user["pending_hash"],
-                name=user["pending_name"],
+                pwd=pwd,
+                name=token["pending_name"],
             )
 
 
 @router.post("/auth/verify", status_code=204)
-async def verify(r: Request, body: Challenge) -> None:
-    await redeem(r, body)
+async def verify(r: Request, body: PasswordChallenge) -> None:
+    await redeem(r, body, "verify")
 
 
 @router.post("/auth/password/reset", status_code=204)
-async def reset(r: Request, body: Reset, response: Response) -> None:
-    await redeem(r, body)
+async def reset(r: Request, body: PasswordChallenge, response: Response) -> None:
+    await redeem(r, body, "reset")
     clear(response)
 
 

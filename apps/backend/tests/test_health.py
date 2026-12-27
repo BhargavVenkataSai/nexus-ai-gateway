@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -93,6 +94,34 @@ async def test_health_disclosure(
             for marker in markers:
                 assert marker not in str(response.headers)
                 assert marker not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_unexpected_error_log(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    failing = AsyncMock(side_effect=RuntimeError("private-exception-message"))
+    monkeypatch.setattr("app.main.dispatch", failing)
+    async with client_for_app() as client:
+        response = await client.post(
+            "/private-path?key=private-query",
+            headers={"Authorization": "private-header", "X-Request-ID": "private-id"},
+            json={"password": "private-body"},
+        )
+    assert response.status_code == 500 and response.json() == {"status": "error"}
+    request_id = response.headers["x-request-id"]
+    assert UUID(request_id).version == 4
+    records = [record for record in caplog.records if record.name == "uvicorn.error"]
+    errors = [record for record in records if record.levelno == logging.ERROR]
+    assert len(errors) == 1 and errors[0].exc_info is None and errors[0].stack_info is None
+    assert json.loads(errors[0].getMessage()) == {
+        "event": "unexpected_error",
+        "request_id": request_id,
+        "exception_class": "RuntimeError",
+    }
+    assert all("private-" not in record.getMessage() for record in records)
+    assert "private-" not in str(response.headers)
 
 
 @pytest.mark.anyio

@@ -89,6 +89,8 @@ Phase 1 specifies a separate Compose process using the backend image. Phase 6 ru
 
 From Phase 1, allow creation or connection of a private GitHub repository and pushes of reviewed project commits. Confirm owner and privacy before pushing. Run lint, types, tests and builds using GitHub Actions [push and pull request triggers](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows). Require passing hosted jobs for the reviewed commit SHA and record the run URL. Keep manual review evidence alongside CI. Phase 11 extends verification. This scope excludes deployment and public releases.
 
+For the Phase 2 verification fix, the existing repository is now public. The approved workflow is to push the scanned changes to `audit/phase-2` and merge into `main` after CI passes. This change does not deploy the application or create a release.
+
 ## ADR 16 · Demonstrable interim release
 
 After the Phase 6 gate, tag the verified local commit `v0.1.0-demo` with an API walkthrough and measured test evidence. Demonstrate simulated fallback, limits, budget denial and corrected accounting before dashboard work. Do not publish a release, claim vendor verification or imply production readiness.
@@ -110,3 +112,13 @@ Use the ephemeral local mailbox instead of an external mail service. Verificatio
 ## ADR 20 · Tenant concurrency and verification
 
 Serialize writes on the organization row. Recheck membership, invitation authority and ownership inside that transaction and append audit events before commit. Use scoped keyset pagination and require version preconditions on settings edits. Keep the Phase 2 UI focused on accounts, sessions and initial project setup. Test the remaining administration endpoints directly. Exercise installed Chrome against the disposable HTTPS stack on both the laptop and the private runner workflow.
+
+## ADR 21 · Bind verification to one registration
+
+An email link establishes mailbox access. A different person could have supplied the registration password. Require both the token and the password that matches its own pending hash. This extra entry prevents a mailbox owner from accidentally activating credentials chosen by someone else, whether the unsolicited registration arrived first or last.
+
+Keep one pending hash and name per challenge. Apply the existing Redis limits before checking the password. Release the read connection during Argon2id work, then lock the user and challenge and recheck eligibility and the exact matched hash. A mismatch returns the same error as an invalid link and leaves the challenge unused. Success installs only the matching registration and clears competing challenges in one transaction. The existing schema supports this change.
+
+## ADR 22 · Correlate unexpected errors without request contents
+
+Record the exception class and server-generated request ID in a structured error event. The ID connects a generic 500 response to its server log. Omitting exception text and tracebacks limits diagnostic detail but avoids recording credentials, request data or driver parameters. Exercise this boundary with synthetic message, URL, header and body markers.
