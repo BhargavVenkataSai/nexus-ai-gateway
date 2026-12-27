@@ -1,5 +1,22 @@
 # Progress and evidence
 
+## Phase 2 verification and error handling
+
+The [verification fix](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/5d8247a6060197542b6da2709c168fb14d0815fa) requires the password chosen for the registration that produced the email link. A wrong password leaves the link available for retry. The browser prompts for that password and warns the recipient to ignore unsolicited links. See [the API contract](API_SPECIFICATION.md), [security controls](SECURITY.md) and [ADRs 21 and 22](DECISIONS.md). No schema changes or Phase 3 work.
+
+| Regression | Assertions and observed results |
+| --- | --- |
+| [test_verification_binds_registration](../apps/backend/tests/test_identity.py) | Both `re-registration` and `unsolicited` returned `[422, 400, 400, 204, 400, 401, 200]`. Missing password and both mismatched pairs failed. Both hashes were still pending. The owner's original pair succeeded, the competing pair became invalid, the stranger could not sign in and the owner signed in with the chosen name. |
+| [test_verification_throttle and test_authentication](../apps/backend/tests/test_identity.py) | Ten wrong passwords returned 400. A correct attempt in the same window returned 429 with a positive Retry-After. Login remained blocked. Expired, fresh and reused verification returned `[400, 204, 400]`. |
+| [test_unexpected_error_log](../apps/backend/tests/test_health.py) | An injected RuntimeError produced one ERROR event with only the event name, exception class and server-generated request ID matching the response. No exception text, stack, forged ID or request markers appeared. HTTP 500 returned `{"status":"error"}`. |
+| [Verification form](../apps/frontend/tests/Account.test.tsx) and [Chrome](../apps/frontend/tests/browser.mjs) | The form requires a masked password before submission. Chrome submits a wrong password, retries the same link with the registration password and signs in. |
+
+### Verification runs
+
+- Local `python scripts/verify.py` passed 39 backend tests and eight frontend tests, locked builds, lint, strict types, Chrome, migrations and both outage scenarios. The separate Windows frontend lint, type check, build and eight tests also passed with Node 26.15.1. The tracked source and full history scans reported no leaks.
+- The [first hosted run](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52103749832) passed all 39 backend and eight frontend cases before failing during the Chrome reset stage. That stage covered several steps and the log could not identify which one failed. Login and recovery share the Email label. The browser check now waits for each destination heading before filling fields and reports the individual reset step without logging credentials. Timeouts and assertions remain in place.
+- The repository was public at the time of this follow-up. The [audit branch workflow](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml?query=branch%3Aaudit%2Fphase-2) records the verified commit and run URL in its job summary. Merge into main requires the final branch revision to pass.
+
 ## Phase 2 pre-approval audit
 
 **Awaiting review.** Phase 3 remains untouched. The audit expands the original 21 backend cases to 35. The new checks use disposable accounts, PostgreSQL, Redis and the local mailbox. The HTTPS outage scenario stops the isolated containers. No application permissions or schema changes were needed.

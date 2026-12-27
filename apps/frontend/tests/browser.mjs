@@ -17,6 +17,7 @@ const password = randomUUID()
 const field = (name, value) => page.getByLabel(name).fill(value)
 const click = name => page.getByRole('button', { name, exact: true }).click()
 const see = text => page.getByText(text, { exact: true }).first().waitFor()
+const heading = name => page.getByRole('heading', { name, exact: true }).waitFor()
 
 async function openLink(kind) {
   const link = execFileSync('docker', ['compose', '-p', project, 'exec', '-T', 'backend',
@@ -28,6 +29,7 @@ async function openLink(kind) {
 }
 
 async function signIn(value) {
+  await heading('Sign in')
   await field('Email', email)
   await field('Password', value)
   await click('Sign in')
@@ -44,6 +46,7 @@ try {
   await see('Check the local inbox for your verification link.')
   stage = 'verify and sign in'
   await openLink('verify')
+  await heading('Verify your email')
   await field('Password', randomUUID())
   await click('Verify email')
   await see('Check the password and link from the same registration. If the link expired, register again.')
@@ -79,17 +82,26 @@ try {
   await see('demo-project')
   await see('Current session')
   assert.ok(await page.evaluate(() => !localStorage.length && !sessionStorage.length))
+  stage = 'sign out'
   await click('Sign out')
-  stage = 'reset'
+  await heading('Sign in')
+  stage = 'request reset link'
   await page.getByText('Forgot password?').click()
+  // Login and recovery both have an Email input. Wait for the route change
+  // before filling it so the outgoing form cannot receive the address.
+  await heading('Recover your account')
   await field('Email', email)
   await click('Send reset link')
   await see('If the address is registered, a reset link is in the local inbox.')
+  stage = 'open reset link'
   await openLink('reset')
+  await heading('Choose a new password')
+  stage = 'submit new password'
   const replacement = randomUUID()
   await field('Password', replacement)
   await click('Reset password')
   await see('Password changed. Sign in with your new password.')
+  stage = 'sign in after reset'
   await signIn(replacement)
   stage = 'revoke'
   page.once('dialog', dialog => dialog.accept())
