@@ -163,7 +163,7 @@ def main() -> None:
         run("backend-checks", "ruff", "format", "--check", ".")
         run("backend-checks", "ruff", "check", ".")
         run("backend-checks", "mypy")
-        run("backend-checks", "pytest", "-q")
+        run("backend-checks", "pytest", "-v", "-s")
         run("frontend-checks", "npm", "run", "lint")
         run("frontend-checks", "npm", "test")
         run("migrate", "alembic", "downgrade", "base")

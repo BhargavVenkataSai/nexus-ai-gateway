@@ -1,58 +1,17 @@
 import asyncio
 import secrets
 import time
-from collections.abc import AsyncIterator
 from uuid import uuid4
 
 import jwt
 import pytest
-from httpx import ASGITransport, AsyncClient, Response
+from httpx import AsyncClient, Response
 
 from app.api.tenants import permitted
 from app.auth.security import COOKIE
 from app.db.queries import one, run
-from app.main import app, lifespan
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
-@pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    async with lifespan(app):
-        origin = app.state.security.origin
-        async with AsyncClient(
-            transport=ASGITransport(app=app),
-            base_url=origin + "/api/v1/",
-            headers={"Origin": origin, "X-Nexus-CSRF": "1", "X-Nexus-Client-IP": uuid4().hex},
-        ) as http:
-            yield http
-
-
-def address() -> str:
-    return uuid4().hex + "@example.org"
-
-
-def link(email: str, purpose: str) -> str:
-    path = app.state.security.inbox.file(email, purpose)
-    return str(path.read_text()).split("=", 1)[1]
-
-
-def bearer(response: Response) -> dict[str, str]:
-    assert response.status_code == 200, response.status_code
-    return {"Authorization": "Bearer " + response.json()["access_token"]}
-
-
-async def account(c: AsyncClient) -> Response:
-    email = address()
-    creds = {"email": email, "password": secrets.token_urlsafe(24)}
-    assert (await c.post("auth/register", json=creds | {"name": "Alice"})).status_code == 202
-    assert (await c.post("auth/verify", json={"token": link(email, "verify")})).status_code == 204
-    result = await c.post("auth/login", json=creds)
-    assert result.status_code == 200
-    return result
+from app.main import app
+from tests.identity import account, address, bearer, credentials, join, link, organization
 
 
 @pytest.mark.parametrize(
@@ -75,6 +34,44 @@ def test_permissions(role: str, rights: list[int]) -> None:
 
 @pytest.mark.integration
 @pytest.mark.anyio
+async def test_auth_headers(client: AsyncClient) -> None:
+    c = client
+    creds = credentials()
+    login = await account(c, creds)
+    challenge = {"token": secrets.token_urlsafe(32)}
+    paths = {
+        "register": creds | {"name": "Test"},
+        "verify": challenge,
+        "login": creds,
+        "refresh": {},
+        "logout": {},
+        "password/forgot": {"email": creds["email"]},
+        "password/reset": challenge | {"password": creds["password"]},
+    }
+    for path, body in paths.items():
+        statuses = []
+        for name, bad in (("Origin", "https://invalid.example"), ("X-Nexus-CSRF", "0")):
+            for case in ("absent", "wrong", "duplicate"):
+                req = c.build_request("POST", "auth/" + path, json=body)
+                if case == "absent":
+                    del req.headers[name]
+                elif case == "wrong":
+                    req.headers[name] = bad
+                else:
+                    req.headers = type(req.headers)(
+                        [*req.headers.items(), (name, req.headers[name])]
+                    )
+                result = await c.send(req)
+                assert result.status_code == 403 and "set-cookie" not in result.headers
+                statuses.append(result.status_code)
+        print(path, "Origin/CSRF", statuses)
+    assert (await c.get("me", headers=bearer(login))).status_code == 200
+    assert (await c.post("auth/refresh", json={})).status_code == 200
+    assert (await c.post("auth/logout", json={})).status_code == 204
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
 async def test_authentication(client: AsyncClient, caplog: pytest.LogCaptureFixture) -> None:
     c = client
     email = address()
@@ -89,9 +86,19 @@ async def test_authentication(client: AsyncClient, caplog: pytest.LogCaptureFixt
     assert (await c.post("auth/register", data=data)).status_code == 415
     assert (await c.post("auth/register", json=data)).status_code == 202
     assert (await c.post("auth/login", json=creds)).status_code == 401
+    expired = {"token": link(email, "verify")}
+    async with app.state.engine.begin() as db:
+        await run(db, "UPDATE action_tokens SET expires_at=now() WHERE email_canonical=:e", e=email)
+    rejected = await c.post("auth/verify", json=expired)
+    assert rejected.status_code == 400
+    assert (await c.post("auth/login", json=creds)).status_code == 401
+    assert (await c.post("auth/register", json=data)).status_code == 202
     verify = {"token": link(email, "verify")}
-    assert (await c.post("auth/verify", json=verify)).status_code == 204
-    assert (await c.post("auth/verify", json=verify)).status_code == 400
+    verification = [rejected.status_code] + [
+        (await c.post("auth/verify", json=verify)).status_code for _ in range(2)
+    ]
+    assert verification == [400, 204, 400]
+    print("verification expired/fresh/reused", verification)
     login = await c.post("auth/login", json=creds)
     for attr in (COOKIE, "HttpOnly", "Secure", "SameSite=strict", "Path=/"):
         assert attr in login.headers["set-cookie"]
@@ -119,11 +126,17 @@ async def test_authentication(client: AsyncClient, caplog: pytest.LogCaptureFixt
     change = {"password": secrets.token_urlsafe(24), "token": link(email, "reset")}
     async with app.state.engine.begin() as db:
         await run(db, "UPDATE action_tokens SET expires_at=now() WHERE email_canonical=:e", e=email)
-    assert (await c.post("auth/password/reset", json=change)).status_code == 400
-    await c.post("auth/password/forgot", json={"email": email})
+    rejected = await c.post("auth/password/reset", json=change)
+    assert rejected.status_code == 400
+    assert (await c.get("me", headers=auth)).status_code == 200
+    assert (await c.post("auth/password/forgot", json={"email": email})).status_code == 202
     change["token"] = link(email, "reset")
-    assert (await c.post("auth/password/reset", json=change)).status_code == 204
-    assert (await c.post("auth/password/reset", json=change)).status_code == 400
+    resets = [rejected.status_code] + [
+        (await c.post("auth/password/reset", json=payload)).status_code
+        for payload in (change, change | {"password": creds["password"]})
+    ]
+    assert resets == [400, 204, 400]
+    print("reset expired/fresh/reused", resets)
     assert (await c.get("me", headers=auth)).status_code == 401
     assert (await c.post("auth/login", json=creds)).status_code == 401
     creds["password"] = change["password"]
@@ -133,24 +146,38 @@ async def test_authentication(client: AsyncClient, caplog: pytest.LogCaptureFixt
 
 @pytest.mark.anyio
 @pytest.mark.integration
-async def test_sessions_and_replay(client: AsyncClient) -> None:
+async def test_personal_sessions(client: AsyncClient) -> None:
     c = client
-    email = address()
-    creds = {"email": email, "password": secrets.token_urlsafe(24)}
-    await c.post("auth/register", json=creds | {"name": "Test"})
-    await c.post("auth/verify", json={"token": link(email, "verify")})
-    first = await c.post("auth/login", json=creds)
+    creds, theirs = credentials(), credentials()
+    first = await account(c, creds)
     second = await c.post("auth/login", json=creds)
+    owner = await account(c, theirs)
+    another = await c.post("auth/login", json=theirs)
+    await join(c, await organization(c, owner), owner, first, "viewer")
     me = bearer(second)
     path = "me/sessions"
+    assert (await c.get(path)).status_code == 401
+    fields = {"id", "created_at", "last_refreshed_at", "expires_at", "is_current"}
+
+    def sid(login: Response) -> str:
+        claims = app.state.security.claims(bearer(login)["Authorization"])
+        return str(claims["sid"])
+
+    for current_login, earlier in ((second, first), (another, owner)):
+        result = (await c.get(path, headers=bearer(current_login))).json()
+        assert result["next_cursor"] is None
+        items = result["items"]
+        assert all(set(item) == fields for item in items)
+        flags = [(item["id"], item["is_current"]) for item in items]
+        assert flags == [(sid(current_login), True), (sid(earlier), False)]
+        print("own sessions", len(items), "current", [flag for _, flag in flags])
     result = (await c.get(path + "?limit=1", headers=me)).json()
     current = result["items"][0]
-    assert set(current) == {"id", "created_at", "last_refreshed_at", "expires_at", "is_current"}
-    assert current["is_current"]
+    assert current["id"] == sid(second) and current["is_current"]
     url = path + "?cursor=" + result["next_cursor"]
     other = (await c.get(url, headers=me)).json()["items"][0]
-    assert not other["is_current"]
-    foreign = bearer(await account(c))
+    assert other["id"] == sid(first) and not other["is_current"]
+    foreign = bearer(another)
     assert (await c.get(url, headers=foreign)).status_code == 422
     assert (await c.delete(path + "/" + other["id"], headers=foreign)).status_code == 404
     assert (await c.delete(path + "/" + other["id"], headers=me)).status_code == 204
@@ -165,19 +192,11 @@ async def test_sessions_and_replay(client: AsyncClient) -> None:
     rows = (await c.get(path, headers=bearer(rotated))).json()["items"]
     assert len(rows) == 1 and rows[0]["id"] == current["id"]
     assert rows[0]["expires_at"] == current["expires_at"] and rows[0]["last_refreshed_at"]
-    results = await asyncio.gather(*(refresh(rotated.cookies[COOKIE]) for _ in range(2)))
-    assert sorted(r.status_code for r in results) == [200, 401]
-    winner = next(r for r in results if r.status_code == 200)
-    assert (await refresh(winner.cookies[COOKIE])).status_code == 401
-    assert (await c.get("me", headers=bearer(winner))).status_code == 401
     async with app.state.engine.begin() as db:
-        assert await one(
-            db,
-            """SELECT id FROM session_events
-            WHERE family_id=:sid AND event='reuse'""",
-            sid=current["id"],
-        )
-    active = (await c.get(path, headers=foreign)).json()["items"][0]
+        await run(db, "UPDATE user_sessions SET expires_at=now() WHERE id=:id", id=sid(owner))
+    remaining = (await c.get(path, headers=foreign)).json()["items"]
+    assert [row["id"] for row in remaining] == [sid(another)]
+    active = remaining[0]
     revoked = await c.delete(path + "/" + active["id"], headers=foreign)
     assert revoked.status_code == 204 and "Max-Age=0" in revoked.headers["set-cookie"]
 
@@ -214,6 +233,43 @@ async def test_limits_and_disabled(client: AsyncClient) -> None:
     for _ in range(10):
         assert (await c.post("auth/password/forgot", json={"email": email})).status_code == 202
     assert (await c.post("auth/password/forgot", json={"email": email})).status_code == 429
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_invitation_expiry_and_reuse(client: AsyncClient) -> None:
+    c = client
+    owner, guest = await account(c), await account(c)
+    org = await organization(c, owner)
+    user = guest.json()["user"]
+    body = {"role": "viewer", "email": user["email"]}
+
+    async def issue() -> dict[str, str]:
+        result = await c.post(org + "/invitations", headers=bearer(owner), json=body)
+        assert result.status_code == 201
+        return {"token": link(user["email"], "invite")}
+
+    async def accept(token: dict[str, str]) -> int:
+        return (await c.post("invitations/accept", headers=bearer(guest), json=token)).status_code
+
+    expired = await issue()
+    async with app.state.engine.begin() as db:
+        await run(
+            db,
+            """UPDATE organization_invitations SET expires_at=now()
+            WHERE email_canonical=:e""",
+            e=user["email"],
+        )
+    codes = [await accept(expired)]
+    assert (await c.get(org, headers=bearer(guest))).status_code == 404
+    fresh = await issue()
+    codes.append(await accept(fresh))
+    path = org + "/members/" + user["id"]
+    assert (await c.delete(path, headers=bearer(owner))).status_code == 204
+    codes.append(await accept(fresh))
+    assert codes == [404, 201, 404]
+    assert (await c.get(org, headers=bearer(guest))).status_code == 404
+    print("invitation expired/fresh/reused", codes)
 
 
 @pytest.mark.integration

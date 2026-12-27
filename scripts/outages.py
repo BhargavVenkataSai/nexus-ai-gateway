@@ -61,6 +61,10 @@ class Browser:
                 raise RuntimeError(
                     f"{method} {path} returned {response.status}, expected {expected}"
                 )
+            route = "/".join(
+                ":id" if len(part) == 36 else part for part in path.split("/")
+            )
+            print(method, route, response.status, flush=True)
             if response.headers.get("Set-Cookie"):
                 self.cookie = SimpleCookie(response.headers["Set-Cookie"])[COOKIE].value
             body = json.loads(response.read() or b"{}")
@@ -108,7 +112,11 @@ def exercise(client, origin, compose, expect, test_secret):
     pending = owner.call("POST", invite, 201, target)["id"]
     sessions = "me/sessions"
     old_id = owner.call("GET", sessions, 200)["items"][0]["id"]
+    old = Browser(client, origin)
+    old.cookie, old.token = owner.cookie, owner.token
     owner.call("POST", "auth/login", 200, owner.creds)
+    member.call("POST", "auth/password/forgot", 202, {"email": member.creds["email"]})
+    reset = member.link(compose, "reset") | {"password": secrets.token_urlsafe(24)}
     previous = owner.cookie
     owner.token = expired_copy(owner.token, test_secret)
 
@@ -124,14 +132,23 @@ def exercise(client, origin, compose, expect, test_secret):
     owner.call("POST", "auth/login", 503, owner.creds)
     owner.call("POST", "auth/register", 503, owner.creds | {"name": "Test"})
     owner.call("POST", "auth/password/forgot", 503, {"email": owner.creds["email"]})
+    member.call("POST", "auth/password/reset", 503, reset)
     owner.call("POST", invite, 503, target)
     owner.call("DELETE", sessions + "/" + old_id, 204)
+    old.call("GET", sessions, 401)
+    old.call("POST", "auth/refresh", 401)
+    assert len(owner.call("GET", sessions, 200)["items"]) == 1
     owner.call("DELETE", invite + "/" + pending, 204)
+    assert owner.call("GET", invite, 200)["items"][0]["state"] == "revoked"
     owner.call("DELETE", org + "/members/" + member_id, 204)
     member.call("GET", org, 404)
+    before_logout = member.cookie
     member.call("POST", "auth/logout", 204)
     assert not member.cookie
     member.call("GET", sessions, 401)
+    member.call(
+        "POST", "auth/refresh", 401, headers={"Cookie": COOKIE + "=" + before_logout}
+    )
     compose("start", "redis")
     expect(200, 200)
     assert len(owner.call("GET", sessions, 200)["items"]) == 1
@@ -139,6 +156,8 @@ def exercise(client, origin, compose, expect, test_secret):
     member.call("GET", org, 401)
     member.call("POST", "auth/login", 200, member.creds)
     member.call("GET", org, 404)
+    member.call("POST", "auth/password/reset", 204, reset)
+    member.call("GET", sessions, 401)
     print(
         "Redis outage passed: expired JWT, rotation, revocations, logout, admission denial",
         flush=True,
