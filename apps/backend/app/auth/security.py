@@ -8,8 +8,9 @@ from uuid import UUID, uuid4
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, SecretStr
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.inbox import LocalInbox
@@ -39,8 +40,12 @@ class Security:
         self.inbox = LocalInbox(self.origin)
         self.key = bytes.fromhex(os.environ["JWT_SECRET"])
         self.pepper = bytes.fromhex(os.environ["IDENTITY_SECRET"])
-        if min(len(self.key), len(self.pepper)) < 32 or self.key == self.pepper:
+        self.gateway_key = bytes.fromhex(os.environ["GATEWAY_KEY_SECRET"])
+        encryption = bytes.fromhex(os.environ["PROVIDER_ENCRYPTION_KEY"])
+        keys = {self.key, self.pepper, self.gateway_key, encryption}
+        if len(keys) != 4 or any(len(k) != 32 for k in keys):
             raise RuntimeError("Independent 256-bit secrets required")
+        self.cipher = AESGCM(encryption)
         self.hasher = PasswordHasher(time_cost=3, memory_cost=32768, parallelism=1)
         self.workers = asyncio.Semaphore(2)
         self.dummy = self.hasher.hash(os.urandom(32))
@@ -58,6 +63,18 @@ class Security:
 
     def digest(self, purpose: str, value: str) -> str:
         return hmac.digest(self.pepper, f"{purpose}:{value}".encode(), "sha256").hex()
+
+    def gateway_digest(self, value: str) -> bytes:
+        return hmac.digest(self.gateway_key, value.encode(), "sha256")
+
+    def seal(self, oid: UUID, pid: UUID, credential: SecretStr) -> bytes:
+        nonce = os.urandom(12)
+        aad = b"provider:v1" + oid.bytes + pid.bytes
+        return nonce + self.cipher.encrypt(nonce, credential.get_secret_value().encode(), aad)
+
+    def unseal(self, oid: UUID, pid: UUID, envelope: bytes) -> bytes:
+        aad = b"provider:v1" + oid.bytes + pid.bytes
+        return self.cipher.decrypt(envelope[:12], envelope[12:], aad)
 
     def access(self, user: Row, sid: UUID) -> str:
         now = datetime.now(UTC)

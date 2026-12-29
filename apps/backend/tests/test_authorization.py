@@ -28,7 +28,7 @@ async def test_protected_actions(client: AsyncClient, role: str) -> None:
     exercised = set()
 
     async def check(
-        action: str, method: str, path: str, expected: int, body: dict[str, str] | None = None
+        action: str, method: str, path: str, expected: int, body: object = None
     ) -> None:
         result = await c.request(method, path, headers=auth | MATCH, json=body)
         if role == "anonymous":
@@ -69,6 +69,34 @@ async def test_protected_actions(client: AsyncClient, role: str) -> None:
     created = await c.post(projects, json=settings(), headers=owner)
     assert created.status_code == 201
     project = projects + "/" + created.json()["id"]
+    providers = org + "/providers"
+    provider = {"label": "Fixture", "slug": "fixture", "kind": "simulator", "enabled": True}
+    seed_provider = await c.post(providers, headers=owner, json=provider)
+    config = providers + "/" + seed_provider.json()["id"]
+    discovery = await c.post(config + "/discover", headers=owner, json={})
+    model = org + "/models/" + discovery.json()["items"][0]["id"]
+    key_data = {"label": "Demo", "scopes": ["models:read"]}
+    keys = project + "/keys"
+    seeded = await c.post(keys, headers=owner, json=key_data)
+    key = keys + "/" + seeded.json()["id"]
+    await check("catalog", "GET", org + "/models", 200)
+    await check("catalog", "GET", project + "/models", 200)
+    writes: list[tuple[str, str, int, object]] = [
+        ("GET", providers, 200, None),
+        ("POST", providers, 201, provider | {"label": "Second", "slug": "second"}),
+        ("PATCH", config, 200, {"label": "Renamed"}),
+        ("POST", config + "/test", 200, {}),
+        ("POST", config + "/discover", 200, {}),
+        ("PATCH", model, 200, {"enabled": True}),
+        ("PUT", project + "/models", 200, {"model_ids": []}),
+        ("GET", keys, 200, None),
+        ("POST", keys, 201, key_data),
+        ("PATCH", key, 200, {"label": "Renamed"}),
+        ("DELETE", key, 204, None),
+        ("DELETE", config, 204, None),
+    ]
+    for method, endpoint, success, payload in writes:
+        await check("gateway", method, endpoint, success if manager else 403, payload)
     await check("projects", "GET", projects, 200)
     await check("projects", "GET", project, 200)
     await check("projects", "POST", projects, 201 if manager else 403, settings())

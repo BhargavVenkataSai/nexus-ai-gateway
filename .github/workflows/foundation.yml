@@ -35,7 +35,7 @@ jobs:
       - name: Install locked browser harness
         run: npm ci --engine-strict --no-fund --no-audit
         working-directory: apps/frontend
-      - name: Verify builds, browser, tenancy, migrations and outages through HTTPS
+      - name: Verify builds, browser, tenancy, simulator SDKs, migrations and outages through HTTPS
         run: python3 scripts/verify.py
       - name: Record the verified revision
         run: |

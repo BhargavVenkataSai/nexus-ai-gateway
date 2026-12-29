@@ -1,6 +1,6 @@
 # HTTP contract
 
-Phase 2 implements the three health probes, identity and organization operations through projects and the organization audit list. Gateway keys and the rest of the gateway surface are proposed. See `apps/backend/app/api/` for the implemented routes. Public interactive API documentation is disabled.
+Phase 3 implements health, identity, organization management, project keys, the simulator catalog and two non-streaming inference routes. See `apps/backend/app/api/`. Interactive API documentation is disabled. Streaming, aliases, billing and live provider operations below remain proposals.
 
 ## Conventions
 
@@ -38,15 +38,33 @@ Names take 1–80 characters. Slugs take 2–63 lowercase alphanumeric character
 
 Verification links expire after 30 minutes. If several registrations share an unverified address, each link accepts only its own password. Success activates that registration's name and password and invalidates outstanding links. Missing or malformed fields return 422. A wrong password, expired link or used link returns 400 with `invalid_challenge`. A mismatch leaves the link usable until expiry. Each well-formed attempt counts toward both verification limits. Exceeding either returns 429 with `Retry-After`. Redis unavailability returns 503.
 
+### Simulator setup
+
+Use a verified owner or administrator bearer at `/api/v1`. O and P are the organization and project paths defined above. Supply JSON for POST, PATCH and PUT. For PATCH send the current quoted version in `If-Match`. Lists use the management pagination contract. Members can read enabled models. Provider configuration and key metadata are restricted to owners and administrators.
+
+| Operation | Input and behavior |
+| --- | --- |
+| POST O/providers | `{"kind":"simulator","label":"Demo","slug":"demo","enabled":true}` returns 201. The default is disabled. The slug is immutable and cannot be `route`. An optional synthetic `credential` is write-only. No endpoint, host or URL field exists. |
+| GET O/providers, PATCH or DELETE O/providers/{id} | Read safe metadata with `has_credential`. Change label, enabled or credential. Null clears a credential. DELETE disables the configuration and clears its credential. |
+| POST O/providers/{id}/test or /discover | Send `{}`. Test verifies the local envelope. Discovery returns text and compact model records. New records are disabled. Repeating discovery preserves activation. |
+| GET O/models, PATCH O/models/{id} | Use the model UUID from discovery. Enable with `{"enabled":true}`. Optional `json_attempt_timeout_ms` and `first_token_timeout_ms` accept integers from 1 to 600000 or null. The latter is stored for later streaming support. |
+| GET or PUT P/models | Replace the project grants with `{"model_ids":["<model UUID>"]}`. Supply up to 100 distinct enabled model IDs. An empty list clears access. |
+| POST P/keys | `{"label":"Example","scopes":["models:read","chat:write"],"model_ids":["<model UUID>"]}` returns 201 and includes `secret` once. Optional `expires_at` is a timezone-aware timestamp. An omitted or null model list follows the project grants. An empty list permits no models. |
+| GET P/keys, PATCH or DELETE P/keys/{id} | List display prefix, status, last use, attempts and configuration. PATCH updates label, scopes, expiry or model restrictions. DELETE revokes with 204, including during Redis loss. Neither the secret nor digest is returned. |
+
+Switch to the project bearer for GET `/v1/models` and POST `/v1/chat/completions`. List and generation require their respective scopes. Invalid, expired, revoked or archived-project credentials return 401, missing scope returns 403 and an unavailable or ungranted model returns 404. Generation requires Redis and PostgreSQL. For a model granted above, a minimal request is
+
+```json
+{"model":"demo/text","messages":[{"role":"user","content":"Hello"}],"max_completion_tokens":2}
+```
+
+The simulator returns `Simulated reply` with finish reason `length`, synthetic usage and `gateway.output_cap=2`. Its input estimate uses UTF-8 bytes plus four per turn. The context limit is 8192 and the output limit is 2048. Omit both caps for 512. Supplying both, nulls, unsupported fields, streaming or an invalid turn order returns 422. Each accepted request makes one pinned attempt with no routing or automatic retry. The wider contracts below describe future behavior where it differs.
+
 ### Planned gateway management
 
 | Method and path | Input and result |
 | --- | --- |
-| GET or POST P/keys, PATCH or DELETE P/keys/{id} | Set label, scopes, model allowlist, expiry and RPM. Creation alone includes secret with Cache-Control no-store. Lists show prefix, status, last use and usage totals. |
-| GET or POST O/providers, PATCH or DELETE O/providers/{id} | Configure kind, label, enabled, credential and breaker settings. Credential is write-only. Return has_credential and health. Removal disables dispatch. |
-| POST O/providers/{id}/test, POST O/providers/{id}/discover | Return sanitized connectivity status or catalog results, 200. Discovery never auto-enables new models. |
-| GET O/models, PATCH O/models/{id}, POST O/models/{id}/prices | Read catalog, edit activation, capabilities or model timeout overrides, append effective price with source and rates per million. |
-| GET or PUT P/models | Read or replace project allowlist with enabled catalog IDs. |
+| POST O/models/{id}/prices | Append effective price with source and rates per million. Breaker settings and key RPM are also future work. |
 | GET or POST P/routes, PUT or DELETE P/routes/{id} | Read, publish validated revision, replace or deactivate. Reject duplicate candidates, invalid weights or incompatible advertised capabilities. |
 | GET or PUT O/limits, GET or PUT P/limits | Read or set capacity and refill by scope and dimension. Validate target belongs to scope. Key-specific limits also editable through key settings. |
 | GET or PUT O/budget, GET or PUT P/budget | Set monthly USD cap or null, hard or soft mode and warning fraction. Return month, spent, held and warning state. |

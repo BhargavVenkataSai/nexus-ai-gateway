@@ -42,6 +42,8 @@ def main() -> None:
         "REDIS_PASSWORD",
         "JWT_SECRET",
         "IDENTITY_SECRET",
+        "GATEWAY_KEY_SECRET",
+        "PROVIDER_ENCRYPTION_KEY",
     ):
         env[key] = secrets.token_hex(32)
 
@@ -176,8 +178,39 @@ def main() -> None:
             env=env,
             check=True,
         )
-        exercise(client, origin, compose, expect, env["JWT_SECRET"])
-        print("Phase 2 verification passed", flush=True)
+
+        def sdk_checks(secret: str) -> None:
+            # Share only Caddy's network namespace. Both SDKs use loopback TLS
+            # and receive the disposable key and public CA via stdin.
+            proxy = compose("ps", "-q", "frontend", capture=True)
+            for image, command in (
+                ("backend-checks", ["python", "-m", "tests.sdk_check"]),
+                ("frontend-checks", ["node", "tests/sdk.mjs"]),
+            ):
+                result = subprocess.run(
+                    [
+                        "docker",
+                        "run",
+                        "--rm",
+                        "-i",
+                        "--network",
+                        "container:" + proxy,
+                        project + "-" + image,
+                        *command,
+                    ],
+                    check=False,
+                    input=json.dumps({"ca": ca, "secret": secret}),
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                if result.returncode:
+                    # Never publish SDK exception text or request headers.
+                    raise RuntimeError(f"{image} SDK check failed")
+                print(result.stdout.strip(), flush=True)
+
+        exercise(client, origin, compose, expect, env["JWT_SECRET"], sdk_checks)
+        print("Phase 3 verification passed", flush=True)
     finally:
         compose("down", "--volumes", "--timeout", "15")
 

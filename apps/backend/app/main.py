@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
-from app.api import accounts, tenants
+from app.api import accounts, catalog, inference, keys, tenants
 from app.api.health import Probes, router
 from app.auth.security import Security, security
 from app.core.settings import Settings
@@ -83,6 +83,8 @@ def failure(r: Request, status: int, headers: dict[str, str] | None = None) -> J
         428: "version_required",
         429: "rate_limited",
         503: "unavailable",
+        502: "provider_failure",
+        504: "attempt_timeout",
     }
     code = codes.get(status, "request_failed")
     return JSONResponse(
@@ -110,7 +112,7 @@ async def rejected(r: Request, error: HTTPException) -> Response:
 
 
 async def dispatch(r: Request, call_next: RequestResponseEndpoint) -> Response:
-    if r.url.path.startswith("/api/v1/") and r.method in ("POST", "PATCH", "PUT"):
+    if r.url.path.startswith(("/api/v1/", "/v1/")) and r.method in ("POST", "PATCH", "PUT"):
         if r.url.path.startswith("/api/v1/auth/") and (
             r.headers.getlist("origin") != [security(r).origin]
             or r.headers.getlist("x-nexus-csrf") != ["1"]
@@ -127,6 +129,7 @@ async def request_context(request: Request, call_next: RequestResponseEndpoint) 
     request_id = str(uuid4())
     request.state.request_id = request_id
     start = monotonic()
+    request.state.start = start
     try:
         response = await dispatch(request, call_next)
     except IntegrityError:
@@ -148,6 +151,8 @@ async def request_context(request: Request, call_next: RequestResponseEndpoint) 
         )
         response = JSONResponse({"status": "error"}, status_code=500)
     response.headers["X-Request-ID"] = request_id
+    if request.url.path == "/v1/chat/completions" and response.status_code >= 400:
+        response.headers["x-should-retry"] = "false"
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     logger.info(
@@ -167,3 +172,6 @@ async def request_context(request: Request, call_next: RequestResponseEndpoint) 
 app.include_router(router)
 app.include_router(accounts.router)
 app.include_router(tenants.router)
+app.include_router(catalog.router)
+app.include_router(keys.router)
+app.include_router(inference.router)

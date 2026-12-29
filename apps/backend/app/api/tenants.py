@@ -76,12 +76,14 @@ async def audit(
     action: str,
     target: UUID,
     role: str | None = None,
+    changed: list[str] | None = None,
 ) -> None:
     await run(
         db,
         """INSERT INTO audit_events(org_id,actor_id,action,target_id,request_id,role,changed_fields)
         VALUES(:oid,:uid,:action,:target,:rid,:role,:fields)""",
-        fields={
+        fields=changed
+        or {
             "organization.created": ["name", "slug", "role"],
             "organization.updated": ["name", "slug"],
             "member.changed": ["role"],

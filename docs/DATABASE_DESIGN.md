@@ -1,6 +1,8 @@
 # PostgreSQL design
 
-Alembic revision `0002_identity` follows `0001_foundation`. It implements the identity, session, throttle, organization, project and audit tables in `apps/backend/migrations/versions/0002_identity.py`. Session and audit event tables allow the runtime role to insert and read only. Gateway keys and subsequent gateway tables remain proposed. Downgrading this revision drops identity and tenant data. Rehearse rollback only in the isolated verifier.
+Alembic revision `0002_identity` follows `0001_foundation`. It implements the identity, session, throttle, organization, project and audit tables. Session and audit event tables allow the runtime role to insert and read only. Rehearse destructive downgrades only in the isolated verifier.
+
+Revision [0003_gateway](../apps/backend/migrations/versions/0003_gateway.py) adds provider_configurations, models, project_models, gateway_api_keys, key_models and provider_attempts. Model grants retain disabled rows for foreign keys. The restricted flag distinguishes an unrestricted key from an explicitly empty allowlist. Composite references prevent a key from pointing to a sibling project's grants. An attempt uses the server request UUID as its primary key because Phase 3 permits one dispatch. Only outcome, timing and usage fields can be updated by the runtime role. A process crash can leave a started attempt. Separate request rows, multi-attempt routing, pricing, recovery and settlement in the target design below are future work.
 
 The PostgreSQL 18 image initializes a standalone nexus_app role on a fresh volume. The separate migration identity applies 0001_foundation and grants SELECT on alembic_version to nexus_app. Downgrading to base removes the grant. Readiness compares the returned version to the packaged head. Mount the PostgreSQL 18 volume at /var/lib/postgresql per the [official image instructions](https://hub.docker.com/_/postgres).
 

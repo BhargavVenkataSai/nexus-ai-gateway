@@ -1,5 +1,15 @@
 # Interview preparation
 
+## Phase 3 walkthrough
+
+**Why store the two secrets differently?** In `apps/backend/app/auth/security.py`, gateway authentication recomputes a keyed digest from the presented bearer. Recovering that bearer is unnecessary. Provider settings use authenticated encryption because a credential must be recoverable. Moving an envelope to another organization or configuration invalidates its authentication tag. Phase 3 exercises this with synthetic values only.
+
+**Why can a model disappear from a working key?** The current provider, catalog activation and project grants must still permit it. A key can narrow that set. Both endpoints in `apps/backend/app/api/inference.py` use the same query. A valid key without the required scope receives 403. A model outside the allowed set returns 404.
+
+**How do you prove the SDK sent the expected cap?** Compare the normalized output cap, finish reason, usage and returned words. Check one legacy cap, one current cap and an omitted cap. Confirm that submitting both together returns 422 without creating an attempt. `scripts/outages.py` checks the final count after both clients finish.
+
+**What does a passing fixture establish?** The code can map that synthetic request and parse that response. It cannot establish vendor availability, actual tokenization or protocol drift. Only the simulator can execute. A slow pinned fixture in `apps/backend/tests/test_gateway.py` must time out once, record the effective limit and return 504.
+
 ## Phase 2 walkthrough
 
 **Why check PostgreSQL when a JWT is signed?** The signature authenticates claims at issuance. `apps/backend/app/auth/security.py` checks current session and account state, and `app/api/tenants.py` checks current membership. This adds database work but enforces revocation on the next request.

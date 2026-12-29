@@ -50,7 +50,9 @@ class Browser:
             self.origin + "/api/v1/" + path,
             method=method,
             headers=fields | (headers or {}),
-            data=json.dumps(data or {}).encode() if method == "POST" else None,
+            data=json.dumps(data or {}).encode()
+            if method in ("POST", "PUT", "PATCH")
+            else None,
         )
         try:
             response = self.client.open(req, timeout=10)
@@ -94,7 +96,7 @@ class Browser:
         return self.call("POST", "auth/login", 200, self.creds)["user"]["id"]
 
 
-def exercise(client, origin, compose, expect, test_secret):
+def exercise(client, origin, compose, expect, test_secret, sdk_checks):
     owner, member = Browser(client, origin), Browser(client, origin)
     owner.account(compose)
     member_id = member.account(compose)
@@ -104,6 +106,68 @@ def exercise(client, origin, compose, expect, test_secret):
             "POST", "organizations", 201, {"name": "Check", "slug": "outage-check"}
         )["id"]
     )
+    project = (
+        org
+        + "/projects/"
+        + owner.call(
+            "POST", org + "/projects", 201, {"name": "Simulator", "slug": "simulator"}
+        )["id"]
+    )
+    provider = (
+        org
+        + "/providers/"
+        + owner.call(
+            "POST",
+            org + "/providers",
+            201,
+            {"kind": "simulator", "slug": "sdk", "label": "Simulator", "enabled": True},
+        )["id"]
+    )
+    models = owner.call("POST", provider + "/discover", 200)["items"]
+    for model in models:
+        owner.call(
+            "PATCH",
+            org + "/models/" + model["id"],
+            200,
+            {"enabled": True},
+            {"If-Match": '"1"'},
+        )
+    owner.call(
+        "PUT", project + "/models", 200, {"model_ids": [m["id"] for m in models]}
+    )
+    keys = project + "/keys"
+    key = owner.call(
+        "POST",
+        keys,
+        201,
+        {
+            "label": "SDK",
+            "scopes": ["models:read", "chat:write"],
+            "model_ids": [models[0]["id"]],
+        },
+    )
+    sdk_checks(key["secret"])
+    metadata = owner.call("GET", keys, 200)["items"][0]
+    assert metadata["attempts"] == 6 and "secret" not in metadata
+
+    def denied(expected):
+        request = Request(
+            origin + "/v1/chat/completions",
+            headers={
+                "Authorization": "Bearer " + key["secret"],
+                "Content-Type": "application/json",
+            },
+            data=json.dumps(
+                {"model": "sdk/text", "messages": [{"role": "user", "content": "test"}]}
+            ).encode(),
+        )
+        try:
+            with client.open(request, timeout=10):
+                raise AssertionError("Unexpected simulator dispatch")
+        except HTTPError as exc:
+            with exc:
+                assert exc.code == expected and exc.headers["x-should-retry"] == "false"
+
     invite = org + "/invitations"
     owner.call(
         "POST", invite, 201, {"role": "developer", "email": member.creds["email"]}
@@ -129,6 +193,10 @@ def exercise(client, origin, compose, expect, test_secret):
     owner.call("POST", "auth/refresh", 200)
     assert owner.cookie and previous != owner.cookie
     print("Expired access rejected, PostgreSQL refresh rotated the cookie", flush=True)
+    denied(503)
+    owner.call("DELETE", keys + "/" + key["id"], 204)
+    denied(401)
+    print("Redis down: chat 503, key revocation 204, revoked key 401", flush=True)
     assert len(owner.call("GET", sessions, 200)["items"]) == 2
     owner.call("POST", "auth/login", 503, owner.creds)
     owner.call("POST", "auth/register", 503, owner.creds | {"name": "Test"})
@@ -152,6 +220,7 @@ def exercise(client, origin, compose, expect, test_secret):
     )
     compose("start", "redis")
     expect(200, 200)
+    denied(401)
     assert len(owner.call("GET", sessions, 200)["items"]) == 1
     assert owner.call("GET", invite, 200)["items"][0]["state"] == "revoked"
     member.call("GET", org, 401)

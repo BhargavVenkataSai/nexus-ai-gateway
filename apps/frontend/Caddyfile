@@ -26,6 +26,9 @@ https://localhost:8443 {
             header_up X-Nexus-Client-IP {remote_host}
         }
     }
+    handle /v1/* {
+        reverse_proxy backend:8000
+    }
     handle /health/* {
         reverse_proxy backend:8000
     }

@@ -13,6 +13,8 @@ keys = (
     "REDIS_PASSWORD",
     "JWT_SECRET",
     "IDENTITY_SECRET",
+    "GATEWAY_KEY_SECRET",
+    "PROVIDER_ENCRYPTION_KEY",
 )
 missing = [f"{name}={token_hex(32)}" for name in keys if name not in names]
 if "NEXUS_PORT" not in names:

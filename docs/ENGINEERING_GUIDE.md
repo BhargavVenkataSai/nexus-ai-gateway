@@ -1,6 +1,6 @@
 # Engineering guide
 
-The working scope includes health, identity and tenancy. Later gateway sections remain study notes. See the [interview questions](INTERVIEW_PREPARATION.md).
+The working scope includes health, identity, tenancy and simulator-only JSON inference. Later gateway sections remain study notes. See the [interview questions](INTERVIEW_PREPARATION.md).
 
 ## Trace a session
 
@@ -40,7 +40,13 @@ Study auth, organizations and migrations. A signed token identifies a session. C
 
 ## 3 · Keys and providers
 
-Study providers, auth and gateway. A random gateway secret can be verified by comparing digests. A provider secret must be recoverable for outbound calls and needs separate encryption and rotation. A vendor SDK per provider can simplify specialized features but may hide retries and complicate uniform deadlines. Feed each adapter missing usage and unsupported parameters and inspect its typed output. Test the public interface with the official clients. Both output cap names must produce the same internal request when supplied separately.
+Follow a request from [key creation](../apps/backend/app/api/keys.py) to [authorization and generation](../apps/backend/app/api/inference.py). Only the creation response carries the secret. The shared visibility query filters the organization, project grants, provider, model and optional key restrictions. Try an empty model list, then clear the restriction with null. In both cases the project grant remains the upper bound.
+
+Read [catalog configuration](../apps/backend/app/api/catalog.py) alongside [the security helpers](../apps/backend/app/auth/security.py). The provider test opens a configuration-bound envelope locally. Move ciphertext to a different UUID in a fixture and expect authentication to fail. The simulator needs no actual credential.
+
+The [simulator](../apps/backend/app/providers/simulator.py) returns deterministic words and synthetic counts. [The JSON codecs](../apps/backend/app/providers/adapters.py) have no transport. The four fixture suites exercise request mapping and response normalization separately from the simulated end-to-end path. No live vendor support is claimed.
+
+Run `python scripts/verify.py` with the prerequisites in the README. The [Python](../apps/backend/tests/sdk_check.py) and [JavaScript](../apps/frontend/tests/sdk.mjs) clients share the proxy container's network namespace. Both use its localhost certificate, a scoped key on stdin and zero retries. Three successes per client produce six attempts. Conflicting caps, invalid caps and unsupported options must leave the count unchanged. Trace the expired JWT and subsequent project key revocation in [outages.py](../scripts/outages.py).
 
 ## 4 · Async transport
 

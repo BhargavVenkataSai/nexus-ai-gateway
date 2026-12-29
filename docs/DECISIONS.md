@@ -1,6 +1,6 @@
 # Decision record
 
-Phases 0 and 1 are approved. Phase 2 implements identity and tenancy. Later decisions remain design guidance until their validation gates pass. See [progress](PROGRESS.md) for executed checks.
+Phases 0 through 2 are approved. Phase 3 is under review. Later decisions remain design guidance until their validation gates pass. See [progress](PROGRESS.md) for executed checks.
 
 ## Review priorities
 
@@ -122,3 +122,11 @@ Keep one pending hash and name per challenge. Apply the existing Redis limits be
 ## ADR 22 · Correlate unexpected errors without request contents
 
 Record the exception class and server-generated request ID in a structured error event. The ID connects a generic 500 response to its server log. Omitting exception text and tracebacks limits diagnostic detail but avoids recording credentials, request data or driver parameters. Exercise this boundary with synthetic message, URL, header and body markers.
+
+## ADR 23 · Simulator-only JSON dispatch
+
+The only executable provider is the local simulator. Keep the OpenAI, Gemini, Groq and Ollama JSON mappings as offline fixture codecs. Do not accept URLs or build a provider client. The Python and JavaScript SDKs are locked test dependencies. Both run over the disposable proxy's loopback HTTPS connection with retries disabled. This tests client interoperability without vendor traffic. Vendor authentication, live behavior, pricing and streaming remain unverified.
+
+## ADR 24 · Separate project authentication from credential recovery
+
+Verify a random project bearer by its HMAC-SHA256 digest. Encrypt a synthetic provider credential with AES-GCM and bind it to the configuration and organization. Use independent keys for these purposes. Leave new models disabled until an administrator enables them and grants them to a project. A restricted key can only narrow project access. Keep one metadata row per pinned request and return 504 on a terminal timeout.

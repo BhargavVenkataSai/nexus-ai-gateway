@@ -1,6 +1,8 @@
 # Verification strategy
 
-Phase 2 extends `scripts/verify.py` with disposable identity, session and tenant tests, a headless Chrome flow and `scripts/outages.py`. The latter uses the disposable signing key to create an already-expired ten-minute access token for a real session. It verifies rejection through Caddy and presents the cookie for refresh while Redis is stopped. No clock override is exposed in the application. Gateway key revocation and inference checks start in later phases. See [progress](PROGRESS.md) for executed evidence.
+Phase 3 extends `scripts/verify.py` with [gateway integration tests](../apps/backend/tests/test_gateway.py), [offline provider fixtures](../apps/backend/tests/test_adapters.py) and both locked SDKs over local HTTPS. The management role matrix checks the expanded route inventory. Exercise both allow and deny paths. Compare the stored key digest independently, inspect safe projections and logs, test credential tampering and check cross-project database constraints.
+
+The existing Chrome and outage checks still use disposable accounts. With Redis stopped, an expired access JWT fails and PostgreSQL refresh rotates the cookie. Generation returns 503, then revoking the project key returns 204. The revoked key must return 401 before and after recovery. No clock override or external endpoint is exposed. See [progress](PROGRESS.md) for executed evidence. Later transport and billing checks below remain planned.
 
 ## Test layers
 

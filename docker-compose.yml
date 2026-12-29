@@ -3,6 +3,8 @@ name: nexus-ai-gateway
 x-runtime: &runtime
   JWT_SECRET: ${JWT_SECRET:?run python scripts/init_env.py}
   IDENTITY_SECRET: ${IDENTITY_SECRET:?run python scripts/init_env.py}
+  GATEWAY_KEY_SECRET: ${GATEWAY_KEY_SECRET:?run python scripts/init_env.py}
+  PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:?run python scripts/init_env.py}
   NEXUS_PORT: ${NEXUS_PORT:-8443}
   POSTGRES_USER: nexus_app
   POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?run python scripts/init_env.py}

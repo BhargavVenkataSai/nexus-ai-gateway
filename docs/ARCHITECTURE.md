@@ -1,6 +1,8 @@
 # Nexus AI Gateway architecture
 
-**Phase 2 boundary.** Caddy serves the account app at / and health at /status. It proxies /api/v1 and /health directly to FastAPI and replaces the client address header at ingress. The backend has no published port. PostgreSQL owns identities, tenant state, audits and refresh throttles. Redis limits new authentication and invitation attempts. The API checks each route's dependencies independently so a failed general readiness check cannot block access revocation.
+**Phase 3 boundary.** Caddy serves the account app at / and health at /status. It proxies /api/v1, /v1 and /health to FastAPI and replaces the client address header on management requests. The backend has no published port. PostgreSQL owns identities, tenant state, audits, refresh throttles, project keys, catalog grants and simulator attempts. Redis limits authentication and invitations. Generation requires a successful Redis probe. Access refresh and key revocation use PostgreSQL independently.
+
+For GET /v1/models and POST /v1/chat/completions, `app/api/inference.py` applies one visibility query to both paths. The chat path admits one pinned model and commits its attempt metadata before calling `app/providers/simulator.py`. It records completion or timeout separately. Only synthetic text runs. The diagrams below also show future routing, accounting and transport components.
 
 The browser holds access tokens in memory, serializes cookie rotations using Web Locks and loads tenant data under organization-specific query keys. A development mailbox delivers links through a private temporary filesystem. See the [local walkthrough](../README.md), [decision record](DECISIONS.md) and [verification evidence](PROGRESS.md). The diagrams below include planned inference and accounting services.
 

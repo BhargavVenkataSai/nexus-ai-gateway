@@ -2,7 +2,7 @@
 
 [![Foundation checks](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml/badge.svg)](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml)
 
-Phase 2 adds verified accounts, browser sessions, organizations, roles, invitations and projects to the local health console. Provider calls, gateway keys, routing and billing remain future work. No provider account is required.
+Phase 3 adds project keys, encrypted simulator settings, model discovery and pinned JSON chat to the account and project API. **Simulator only.** No vendor credentials or live accounts are needed. Streaming, routing, billing and further management screens remain future work.
 
 ## Run locally
 
@@ -57,7 +57,17 @@ The mailbox stores the latest link per address and purpose in the backend contai
 - `docker compose down` stops the stack and keeps the PostgreSQL and local TLS volumes. Redis is ephemeral. Keep volume removal out of routine shutdown.
 - This Compose file is development-only. Do not expose it publicly. Production configuration and release rehearsal belong to Phase 11.
 
-## Verify Phase 2
+## Try the Phase 3 simulator
+
+Run `python scripts/init_env.py` before upgrading an existing setup. It appends independent random keys for project authentication and provider encryption. Keep those values with the database. Use synthetic data only.
+
+1. Sign in and use your management bearer token to configure an enabled simulator. Discover its models, enable a model and grant it to a project. The [API walkthrough](docs/API_SPECIFICATION.md#simulator-setup) gives request bodies and paths.
+2. Issue a project key for `models:read` and `chat:write`. Save the secret from the creation response privately. To replace a lost key, issue another and revoke the old one.
+3. Use that key as the bearer at `https://localhost:8443/v1/models` and `https://localhost:8443/v1/chat/completions`. Requests use exact model names such as `demo/text`. The deterministic response carries `gateway.simulated=true`.
+
+For an automated walkthrough, the verification command below provisions disposable accounts and a scoped key, invokes both official SDKs over local HTTPS and revokes the key while Redis is down.
+
+## Verify Phase 3
 
 The browser harness uses installed Google Chrome, Node 26.15.1 on PATH and the locked frontend packages. Run `npm ci --engine-strict` in `apps/frontend` first on a clean checkout. Return to the repository root.
 

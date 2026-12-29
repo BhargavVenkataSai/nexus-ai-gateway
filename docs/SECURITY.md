@@ -1,6 +1,13 @@
 # Security design and threat model
 
-Phase 2 adds identity and organization controls to loopback TLS, private store networking, generated secrets and the restricted runtime database role. Gateway features remain planned. No full security assessment has been performed. Treat clients, browser input, provider output and forwarded headers as untrusted.
+Phase 3 extends identity and tenancy with scoped project authentication and simulator-only inference. No full security assessment has been performed. Treat clients, browser input, provider output and forwarded headers as untrusted.
+
+## Phase 3 isolation
+
+- `scripts/init_env.py` generates separate 32-byte secrets for JWTs, identity digests, project key digests and provider encryption. Startup rejects duplicates and invalid lengths. Back up the ignored values with the corresponding development database. Replacing the digest key invalidates existing project keys. Replacing the encryption key without rewrapping makes stored envelopes unreadable.
+- A new project secret includes a display prefix and 32 random bytes. Only creation returns the bearer secret, with Cache-Control no-store. The application stores an HMAC-SHA256 digest under `GATEWAY_KEY_SECRET`. A lost key requires replacement. Inference checks active membership of the model in both the project grants and any key restrictions, scope, expiry, revocation and parent status. Project keys have no management authority.
+- Use synthetic credentials only. AES-256-GCM under `PROVIDER_ENCRYPTION_KEY` uses a fresh 12-byte nonce and authenticates the envelope version, organization and configuration UUIDs. A modified or transplanted envelope fails closed. API projections expose `has_credential`. Audits contain changed field names only. Provider deletion disables the record and clears its envelope.
+- The database and API restrict configuration to `simulator`. The only dispatch target is an in-process function. No caller can supply a vendor host, URL or transport. The four offline codecs process fixture data only. SDK tests use local Caddy TLS with a disposable key on stdin. Attempt records contain IDs, timing, caps, outcome and token counts, with no input or generated text.
 
 For local use, Caddy overwrites X-Nexus-Client-IP with its immediate peer. Keep the backend port private. Redis counts 60 attempts per address and 10 per subject per action in 60-second windows. Link redemption uses a digest of the challenge or the verified recipient. PostgreSQL separately counts 120 refresh attempts per address and 20 per recognized family per minute. Requests without a valid cookie still consume address capacity. Failed logins use an Argon2id comparison even for unknown accounts.
 
