@@ -1,8 +1,14 @@
 # Security design and threat model
 
-Phase 3 extends identity and tenancy with scoped project authentication and simulator-only inference. No full security assessment has been performed. Treat clients, browser input, provider output and forwarded headers as untrusted.
+Phase 4 extends identity and tenancy with scoped project authentication and simulator-only inference. No full security assessment has been performed. Treat clients, browser input, provider output and forwarded headers as untrusted.
 
-## Phase 3 isolation
+## Transport and authentication diagnostics
+
+The only transport is a shared, in-memory HTTPX MockTransport with redirects and environment proxy discovery disabled. The gateway never passes gateway credentials, URLs, request headers or user control over failure injection to the simulator. Validate internal UTF-8 frames and project only the allowed content and finish fields. Cap each frame at 16 KiB, total content at 64 KiB and each dispatch at the selected model's output cap. Capacity is per process. These bounds do not provide distributed rate or cost controls.
+
+Every HTTP 401 request log carries a server-selected `reason`. Signed access tokens can produce `expired` or `not_yet_valid`. Database checks can identify an expired key or family, or `revoked_session`. Other rejections use `invalid`. The public response remains generic. Never log tokens, token fragments, claims, digests, user IDs, raw URLs, headers, request bodies or exception text. Correlate by the server request ID. See [test_safe_401_reasons](../apps/backend/tests/test_transport.py).
+
+## Key isolation
 
 - `scripts/init_env.py` generates separate 32-byte secrets for JWTs, identity digests, project key digests and provider encryption. Startup rejects duplicates and invalid lengths. Back up the ignored values with the corresponding development database. Replacing the digest key invalidates existing project keys. Replacing the encryption key without rewrapping makes stored envelopes unreadable.
 - A new project secret includes a display prefix and 32 random bytes. Only creation returns the bearer secret, with Cache-Control no-store. The application stores an HMAC-SHA256 digest under `GATEWAY_KEY_SECRET`. A lost key requires replacement. Inference checks active membership of the model in both the project grants and any key restrictions, scope, expiry, revocation and parent status. Project keys have no management authority.

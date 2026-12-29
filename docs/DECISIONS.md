@@ -1,6 +1,6 @@
 # Decision record
 
-Phases 0 through 2 are approved. Phase 3 is under review. Later decisions remain design guidance until their validation gates pass. See [progress](PROGRESS.md) for executed checks.
+Phases 0 through 3 are approved. Phase 4 is under review. Later decisions remain design guidance until their validation gates pass. See [progress](PROGRESS.md) for executed checks.
 
 ## Review priorities
 
@@ -130,3 +130,13 @@ The only executable provider is the local simulator. Keep the OpenAI, Gemini, Gr
 ## ADR 24 · Separate project authentication from credential recovery
 
 Verify a random project bearer by its HMAC-SHA256 digest. Encrypt a synthetic provider credential with AES-GCM and bind it to the configuration and organization. Use independent keys for these purposes. Leave new models disabled until an administrator enables them and grants them to a project. A restricted key can only narrow project access. Keep one metadata row per pinned request and return 504 on a terminal timeout.
+
+## ADR 25 · Bound simulator transport and delay stream commitment
+
+Reuse one HTTPX client per process with an in-memory simulator transport and no live network path. Reserve capacity without queueing before recording a dispatch. Start with eight shared slots and four per configuration. These are development defaults pending load testing. Apply model-specific JSON or first-token timeouts and clip them to the same 600-second ingress deadline. Only meaningful deltas renew the 30-second idle timer.
+
+Use direct ASGI sends and a disconnect watcher. Wait for text or a verified terminal event before sending headers. After commitment the gateway can only signal a stream error or close. Always close the source, release the slot and bound the separate final database update. A hard process loss or unavailable database can still prevent persistence. Durable recovery belongs to a later phase.
+
+## ADR 26 · Keep authentication diagnostics private
+
+To investigate intermittent 401s, attach a fixed reason code to the correlated request log. Classify verified JWT time failures and stored session expiry or revocation separately. Use a generic invalid code for other failures. Do not log claim values or include diagnostic details in the response.

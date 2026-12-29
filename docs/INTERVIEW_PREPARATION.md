@@ -1,5 +1,17 @@
 # Interview preparation
 
+## Phase 4 walkthrough
+
+**Why wait to send HTTP 200?** In [Dispatch](../apps/backend/app/gateway.py), an early timeout can still return 504 and an invalid first frame can return 502. Once a text delta is visible, status is fixed. Send a safe error frame if possible and close without a success marker. A heartbeat never commits the response.
+
+**Why three stream clocks?** A first-token deadline bounds startup. The idle deadline detects stalls even with heartbeats. The total deadline covers the whole request, including a stream that makes progress forever. The [transport tests](../apps/backend/tests/test_transport.py) also check that the JSON timer cannot cut off a healthy minute-long stream.
+
+**How do you prove cancellation?** A client exception alone proves little. Close a real stream, then check the database for a cancelled attempt and zero started rows. In controlled tests also watch the generator close, test both sides of commitment, saturate the provider and issue a successful follow-up. An abrupt process loss still needs durable recovery.
+
+**Why can a client omit usage?** The gateway always validates the simulator's final token counts. The display option only controls the public summary. The official SDKs parse the events and a separate wire check asserts exactly one final marker.
+
+**How do you diagnose a 401 without credentials?** Correlate the response request ID with the safe reason in the [request log](../apps/backend/app/main.py). A signed token can be outside its time window or reference a revoked session. Avoid logging the token or its decoded claims.
+
 ## Phase 3 walkthrough
 
 **Why store the two secrets differently?** In `apps/backend/app/auth/security.py`, gateway authentication recomputes a keyed digest from the presented bearer. Recovering that bearer is unnecessary. Provider settings use authenticated encryption because a credential must be recoverable. Moving an envelope to another organization or configuration invalidates its authentication tag. Phase 3 exercises this with synthetic values only.

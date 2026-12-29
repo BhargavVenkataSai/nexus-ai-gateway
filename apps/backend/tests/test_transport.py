@@ -270,7 +270,7 @@ async def test_disconnect_and_capacity_recovery(
 
     async def stall(_: Completion) -> AsyncGenerator[bytes, None]:
         try:
-            if after:
+            if mode in ("content", "blocked"):
                 yield TOKEN
             ready.set()
             await asyncio.Event().wait()
@@ -286,6 +286,9 @@ async def test_disconnect_and_capacity_recovery(
 
     async def send(message: Message) -> None:
         writes.append(message)
+        if mode == "blocked" and message["type"] == "http.response.body":
+            ready.set()
+            await asyncio.Event().wait()
 
     scope: Row = {
         "type": "http",
@@ -298,7 +301,7 @@ async def test_disconnect_and_capacity_recovery(
             (b"content-type", b"application/json"),
         ],
     }
-    for after in (False, True):
+    for count, mode in enumerate(("before", "content", "blocked"), 1):
         sent: list[bool] = []
         writes: list[Message] = []
         ready.clear()
@@ -309,7 +312,7 @@ async def test_disconnect_and_capacity_recovery(
             task = asyncio.create_task(app(scope.copy(), receive, send))
             await ready.wait()
             assert gateway.active.total() == 1
-            assert len(writes) == (2 if after else 0)
+            assert len(writes) == (0 if mode == "before" else 2)
             busy = await c.post(c.base_url.join(CHAT), json=BODY, headers=headers)
             assert busy.status_code == 503 and busy.headers["retry-after"] == "1"
             assert busy.headers["x-should-retry"] == "false" and not await attempt(busy)
@@ -325,13 +328,13 @@ async def test_disconnect_and_capacity_recovery(
                 FROM provider_attempts WHERE key_id=:kid""",
                 kid=key["id"],
             )
-        assert counts == {"live": 0, "cancelled": 1 + int(after)}
+        assert counts == {"live": 0, "cancelled": count}
         monkeypatch.setattr(simulator, "events", original)
         recovered = await c.post(c.base_url.join(CHAT), json=BODY, headers=headers)
         assert recovered.status_code == 200 and (await attempt(recovered))["outcome"] == "success"
         print(
-            "after token",
-            after,
+            "disconnect",
+            mode,
             "busy",
             busy.status_code,
             counts,

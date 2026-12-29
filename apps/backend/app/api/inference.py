@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.catalog import GRANTED, check_envelope
-from app.auth.security import Input, security
+from app.auth.security import Input, Unauthorized, security
 from app.db.queries import Row, one, run
 from app.gateway import Dispatch, Gateway, Plan
 from app.providers import simulator
@@ -67,15 +67,18 @@ async def authorize(r: Request, db: AsyncConnection, scope: str) -> Row:
     key = await one(
         db,
         """SELECT k.id AS kid,k.org_id AS oid,k.project_id AS pid,
-        k.scopes,k.restricted FROM gateway_api_keys k JOIN projects pr
+        k.expires_at<=clock_timestamp() AS expired,k.scopes,k.restricted
+        FROM gateway_api_keys k JOIN projects pr
         ON (pr.org_id,pr.id)=(k.org_id,k.project_id) JOIN organizations o ON o.id=k.org_id
         WHERE k.digest=:digest AND pr.status='active' AND o.status='active'
-        AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())
+        AND k.revoked_at IS NULL
         FOR UPDATE OF k""",
         digest=security(r).gateway_digest(secret),
     )
     if not key:
         raise HTTPException(401)
+    if key.pop("expired"):
+        raise Unauthorized("expired")
     if scope not in key.pop("scopes"):
         raise HTTPException(403)
     await run(

@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+import json
 import logging
 import os
 import secrets
@@ -124,7 +125,10 @@ async def test_one_time_key_and_project_boundary(
     assert (await c.get(c.base_url.join(LIST), headers=sibling)).status_code == 401
 
 
-async def test_expiry_scopes_and_grant_removal(client: AsyncClient) -> None:
+async def test_expiry_scopes_and_grant_removal(
+    client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
     c = client
     auth, org, a, _, ids = await setup(c)
     key, h = await issue(
@@ -136,6 +140,12 @@ async def test_expiry_scopes_and_grant_removal(client: AsyncClient) -> None:
         await run(db, "UPDATE gateway_api_keys SET expires_at=now() WHERE id=:id", id=key["id"])
     assert (await c.get(c.base_url.join(LIST), headers=h)).status_code == 401
     assert (await c.post(c.base_url.join(CHAT), headers=h, json=BODY)).status_code == 401
+    reasons = [
+        json.loads(rec.getMessage())["reason"]
+        for rec in caplog.records
+        if rec.name == "uvicorn.error" and json.loads(rec.getMessage()).get("status") == 401
+    ]
+    assert reasons == ["expired", "expired"] and key["secret"] not in caplog.text
     assert (await c.get(a + "/keys", headers=auth)).json()["items"][0]["status"] == "expired"
     _, write = await issue(c, auth, a, {"scopes": ["chat:write"]})
     assert (await c.get(c.base_url.join(LIST), headers=write)).status_code == 403
@@ -258,8 +268,8 @@ async def test_pinned_json_attempt(client: AsyncClient, monkeypatch: pytest.Monk
     assert timeout_ms(120000, 510) == 90000
     calls = []
 
-    async def delayed(*args: object) -> None:
-        calls.append(args[0])
+    async def delayed(**kwargs: object) -> None:
+        calls.append(kwargs["model"])
         await asyncio.sleep(1)
 
     monkeypatch.setattr(simulator, "generate_completion", delayed)

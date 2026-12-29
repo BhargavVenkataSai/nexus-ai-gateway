@@ -1,6 +1,6 @@
 # HTTP contract
 
-Phase 3 implements health, identity, organization management, project keys, the simulator catalog and two non-streaming inference routes. See `apps/backend/app/api/`. Interactive API documentation is disabled. Streaming, aliases, billing and live provider operations below remain proposals.
+Phase 4 implements health, identity, organization management, project keys, the simulator catalog, model listing and pinned JSON or SSE chat. See `apps/backend/app/api/`. Interactive API documentation is disabled. Aliases, billing and live provider operations below remain proposals.
 
 ## Conventions
 
@@ -47,7 +47,7 @@ Use a verified owner or administrator bearer at `/api/v1`. O and P are the organ
 | POST O/providers | `{"kind":"simulator","label":"Demo","slug":"demo","enabled":true}` returns 201. The default is disabled. The slug is immutable and cannot be `route`. An optional synthetic `credential` is write-only. No endpoint, host or URL field exists. |
 | GET O/providers, PATCH or DELETE O/providers/{id} | Read safe metadata with `has_credential`. Change label, enabled or credential. Null clears a credential. DELETE disables the configuration and clears its credential. |
 | POST O/providers/{id}/test or /discover | Send `{}`. Test verifies the local envelope. Discovery returns text and compact model records. New records are disabled. Repeating discovery preserves activation. |
-| GET O/models, PATCH O/models/{id} | Use the model UUID from discovery. Enable with `{"enabled":true}`. Optional `json_attempt_timeout_ms` and `first_token_timeout_ms` accept integers from 1 to 600000 or null. The latter is stored for later streaming support. |
+| GET O/models, PATCH O/models/{id} | Use the model UUID from discovery. Enable with `{"enabled":true}`. Optional `json_attempt_timeout_ms` and `first_token_timeout_ms` accept integers from 1 to 600000 or null. Each applies only to its own response mode. |
 | GET or PUT P/models | Replace the project grants with `{"model_ids":["<model UUID>"]}`. Supply up to 100 distinct enabled model IDs. An empty list clears access. |
 | POST P/keys | `{"label":"Example","scopes":["models:read","chat:write"],"model_ids":["<model UUID>"]}` returns 201 and includes `secret` once. Optional `expires_at` is a timezone-aware timestamp. An omitted or null model list follows the project grants. An empty list permits no models. |
 | GET P/keys, PATCH or DELETE P/keys/{id} | List display prefix, status, last use, attempts and configuration. PATCH updates label, scopes, expiry or model restrictions. DELETE revokes with 204, including during Redis loss. Neither the secret nor digest is returned. |
@@ -58,7 +58,9 @@ Switch to the project bearer for GET `/v1/models` and POST `/v1/chat/completions
 {"model":"demo/text","messages":[{"role":"user","content":"Hello"}],"max_completion_tokens":2}
 ```
 
-The simulator returns `Simulated reply` with finish reason `length`, synthetic usage and `gateway.output_cap=2`. Its input estimate uses UTF-8 bytes plus four per turn. The context limit is 8192 and the output limit is 2048. Omit both caps for 512. Supplying both, nulls, unsupported fields, streaming or an invalid turn order returns 422. Each accepted request makes one pinned attempt with no routing or automatic retry. The wider contracts below describe future behavior where it differs.
+The simulator returns `Simulated reply` with finish reason `length`, synthetic usage and `gateway.output_cap=2`. Its input estimate uses UTF-8 bytes plus four per turn. The context limit is 8192 and the output limit is 2048. Omit both caps for 512. Supplying both, nulls, unsupported fields or an invalid turn order returns 422. Each accepted request makes one pinned attempt with no routing or automatic retry. Use `stream:true` for [server-sent events](#streaming-and-failures). The simulator emits one word per delta. An optional `stream_options` object accepts only a strict boolean `include_usage`. Set it to true for a final summary with synthetic usage and gateway metadata. JSON requests reject that object. Timeouts and limits cannot be set by chat callers.
+
+Each process permits eight active dispatches with at most four per provider configuration across JSON and SSE. Saturation returns 503 with `Retry-After: 1` and `x-should-retry: false` before an attempt is created. A malformed provider response returns 502 before commitment. After commitment an interruption ends with a safe error event when writable, without `[DONE]`. The wider routing and budget contracts below describe future behavior.
 
 ### Planned gateway management
 

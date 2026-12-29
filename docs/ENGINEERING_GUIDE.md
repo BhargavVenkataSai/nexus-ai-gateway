@@ -1,6 +1,6 @@
 # Engineering guide
 
-The working scope includes health, identity, tenancy and simulator-only JSON inference. Later gateway sections remain study notes. See the [interview questions](INTERVIEW_PREPARATION.md).
+The working scope includes health, identity, tenancy and simulator-only JSON and SSE inference. Later gateway sections remain study notes. See the [interview questions](INTERVIEW_PREPARATION.md).
 
 ## Trace a session
 
@@ -46,11 +46,15 @@ Read [catalog configuration](../apps/backend/app/api/catalog.py) alongside [the 
 
 The [simulator](../apps/backend/app/providers/simulator.py) returns deterministic words and synthetic counts. [The JSON codecs](../apps/backend/app/providers/adapters.py) have no transport. The four fixture suites exercise request mapping and response normalization separately from the simulated end-to-end path. No live vendor support is claimed.
 
-Run `python scripts/verify.py` with the prerequisites in the README. The [Python](../apps/backend/tests/sdk_check.py) and [JavaScript](../apps/frontend/tests/sdk.mjs) clients share the proxy container's network namespace. Both use its localhost certificate, a scoped key on stdin and zero retries. Three successes per client produce six attempts. Conflicting caps, invalid caps and unsupported options must leave the count unchanged. Trace the expired JWT and subsequent project key revocation in [outages.py](../scripts/outages.py).
+Run `python scripts/verify.py` with the prerequisites in the README. The [Python](../apps/backend/tests/sdk_check.py) and [JavaScript](../apps/frontend/tests/sdk.mjs) clients share the proxy container's network namespace. Both use its localhost certificate, a scoped key on stdin and zero retries. The two clients each make three JSON and three streaming requests. An extra Python wire check completes and a deliberate socket close cancels one more stream. PostgreSQL must show 13 successes, one cancellation and zero started rows. Conflicting caps, invalid caps and unsupported options must leave the count unchanged. Trace the expired JWT and subsequent project key revocation in [outages.py](../scripts/outages.py).
 
 ## 4 · Async transport
 
-Study gateway, providers and api. Awaiting network I/O lets the event loop run other tasks. CPU-heavy work still blocks it. A shared HTTP client reuses sockets. A bounded semaphore limits active work while a queue timeout bounds waiting. Each concurrent database task owns its session. Buffering entire answers simplifies errors but adds latency and memory pressure. Cancel a stream mid-frame and verify cleanup returns capacity. Compare an active two-minute stream with a stalled stream sending heartbeats. The first-token timer bounds initial waiting, the idle timer detects a stall and the maximum total prevents endless work. Request usage explicitly with stream_options.include_usage. For JSON, a 60-second attempt timer covers the entire response, including partial reads. Resolve model overrides before route settings and server defaults. A pinned model uses its own overrides without requiring a route.
+Follow [admission](../apps/backend/app/api/inference.py) into [Dispatch](../apps/backend/app/gateway.py). A process owns one HTTPX client with an in-memory transport. There is no upstream network pool to benchmark. Both response modes compete for eight process slots and four slots per configuration. A synchronous check and increment on the same event loop reserve capacity. Busy requests fail immediately with 503 and a one-second Retry-After before the attempt insert. No database transaction stays open while generating.
+
+A JSON deadline defaults to 60 seconds. A stream has 30 seconds to a first usable delta or valid terminal event. Each can be overridden per model. The absolute 600-second deadline starts at ingress. The [frame decoder](../apps/backend/app/providers/frames.py) handles fragmented UTF-8 and ignores heartbeats. Only meaningful progress refreshes the 30-second idle window. The simulator emits one synthetic token per text frame. Finishing requires matching counts and a complete sentinel. The public wire uses Chat Completions chunks.
+
+[RequestContext](../apps/backend/app/main.py) passes ASGI messages through directly. A watcher cancels the dispatch task on disconnect. Response closure, guarded persistence and capacity release run even when no first token arrived. Default Caddy handling for event-stream responses is exercised by closing a Python SDK stream after its first chunk. A fully buffered response would produce an extra success and fail the PostgreSQL check. In [test_transport.py](../apps/backend/tests/test_transport.py), compare the stalled, fragmented, continuously progressing and disconnected cases. For a 401, correlate only the server-generated request ID and the fixed log reason.
 
 ## 5 · Routing and failure
 
