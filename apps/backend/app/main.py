@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -13,14 +14,16 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
-from starlette.middleware.base import RequestResponseEndpoint
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api import accounts, catalog, inference, keys, tenants
 from app.api.health import Probes, router
-from app.auth.security import Security, security
+from app.auth.security import Security, Unauthorized, security
 from app.core.settings import Settings
 from app.db.connection import expected_revision, open_engine
+from app.gateway import Gateway
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -53,7 +56,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.cache = cache
     app.state.security = Security()
     try:
-        yield
+        async with Gateway() as gateway:
+            app.state.gateway = gateway
+            yield
     finally:
         try:
             await cache.aclose()
@@ -108,10 +113,12 @@ async def validation(r: Request, error: RequestValidationError) -> Response:
 
 @app.exception_handler(HTTPException)
 async def rejected(r: Request, error: HTTPException) -> Response:
+    if isinstance(error, Unauthorized):
+        r.state.auth_reason = error.reason
     return failure(r, error.status_code, dict(error.headers or {}))
 
 
-async def dispatch(r: Request, call_next: RequestResponseEndpoint) -> Response:
+async def dispatch(r: Request) -> Response | None:
     if r.url.path.startswith(("/api/v1/", "/v1/")) and r.method in ("POST", "PATCH", "PUT"):
         if r.url.path.startswith("/api/v1/auth/") and (
             r.headers.getlist("origin") != [security(r).origin]
@@ -121,54 +128,76 @@ async def dispatch(r: Request, call_next: RequestResponseEndpoint) -> Response:
         media = r.headers.get("content-type", "").partition(";")[0].strip().lower()
         if media != "application/json" or "content-encoding" in r.headers:
             return failure(r, 415)
-    return await call_next(r)
+    return None
 
 
-@app.middleware("http")
-async def request_context(request: Request, call_next: RequestResponseEndpoint) -> Response:
-    request_id = str(uuid4())
-    request.state.request_id = request_id
-    start = monotonic()
-    request.state.start = start
-    try:
-        response = await dispatch(request, call_next)
-    except IntegrityError:
-        response = failure(request, 409)
-    except (SQLAlchemyError, OSError, TimeoutError):
-        response = failure(request, 503)
-        if request.url.path == "/api/v1/auth/logout" and request.method == "POST":
-            accounts.clear(response)
-    except Exception as error:
-        # Exception text and tracebacks may include credentials or driver parameters.
-        logger.error(
-            json.dumps(
-                {
-                    "event": "unexpected_error",
-                    "request_id": request_id,
-                    "exception_class": type(error).__name__,
-                }
+class RequestContext:
+    """Pass ASGI receive and send through directly, including disconnects."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        r = Request(scope, receive)
+        rid = r.state.request_id = str(uuid4())
+        start = r.state.start = monotonic()
+        chat = scope["path"] == "/v1/chat/completions" and r.method == "POST"
+        status = 0
+
+        async def forward(message: Message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-ID"] = rid
+                if chat and status >= 400:
+                    headers["x-should-retry"] = "false"
+                headers["Cache-Control"] = "no-store"
+                headers["X-Content-Type-Options"] = "nosniff"
+            await send(message)
+
+        response: Response | None = None
+        try:
+            response = await dispatch(r)
+            if response is None:
+                seconds = r.app.state.gateway.total if chat else None
+                async with asyncio.timeout(seconds) as timer:
+                    r.state.admission_timer = timer
+                    await self.app(scope, receive, forward)
+        except IntegrityError:
+            response = failure(r, 409)
+        except (SQLAlchemyError, OSError, TimeoutError) as exc:
+            response = failure(r, 504 if chat and isinstance(exc, TimeoutError) else 503)
+            if scope["path"] == "/api/v1/auth/logout" and r.method == "POST":
+                accounts.clear(response)
+        except Exception as error:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "unexpected_error",
+                        "request_id": rid,
+                        "exception_class": type(error).__name__,
+                    }
+                )
             )
-        )
-        response = JSONResponse({"status": "error"}, status_code=500)
-    response.headers["X-Request-ID"] = request_id
-    if request.url.path == "/v1/chat/completions" and response.status_code >= 400:
-        response.headers["x-should-retry"] = "false"
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    logger.info(
-        json.dumps(
-            {
-                "event": "http_request",
-                "request_id": request_id,
-                "operation": getattr(request.scope.get("route"), "name", "unknown"),
-                "status": response.status_code,
-                "elapsed_ms": round((monotonic() - start) * 1000, 2),
-            }
-        )
-    )
-    return response
+            response = JSONResponse({"status": "error"}, status_code=500)
+        if response is not None and not status:
+            await response(scope, receive, forward)
+        record: dict[str, object] = {
+            "event": "http_request",
+            "request_id": rid,
+            "operation": getattr(scope.get("route"), "name", "unknown"),
+            "status": status or 499,
+            "elapsed_ms": round((monotonic() - start) * 1000, 2),
+        }
+        if status == 401:
+            record["reason"] = getattr(r.state, "auth_reason", "invalid")
+        logger.info(json.dumps(record))
 
 
+app.add_middleware(RequestContext)
 app.include_router(router)
 app.include_router(accounts.router)
 app.include_router(tenants.router)

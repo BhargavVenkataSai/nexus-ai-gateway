@@ -540,6 +540,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "email-validator" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "pydantic" },
     { name = "pyjwt" },
     { name = "redis" },
@@ -549,7 +550,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "mypy" },
     { name = "openai" },
     { name = "pytest" },
@@ -564,6 +564,7 @@ requires-dist = [
     { name = "cryptography", specifier = "==51.0.1" },
     { name = "email-validator", specifier = "==2.4.0" },
     { name = "fastapi", specifier = "==0.168.5" },
+    { name = "httpx", specifier = "==0.29.0" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pyjwt", specifier = "==2.15.1" },
     { name = "redis", specifier = "==8.2.1" },
@@ -573,7 +574,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = "==0.29.0" },
     { name = "mypy", specifier = "==2.5.0" },
     { name = "openai", specifier = "==3.76.1" },
     { name = "pytest", specifier = "==9.2.0" },

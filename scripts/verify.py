@@ -210,7 +210,7 @@ def main() -> None:
                 print(result.stdout.strip(), flush=True)
 
         exercise(client, origin, compose, expect, env["JWT_SECRET"], sdk_checks)
-        print("Phase 3 verification passed", flush=True)
+        print("Phase 4 verification passed", flush=True)
     finally:
         compose("down", "--volumes", "--timeout", "15")
 

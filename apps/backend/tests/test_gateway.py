@@ -221,7 +221,11 @@ async def test_pinned_json_attempt(client: AsyncClient, monkeypatch: pytest.Monk
     auth, org, a, _, ids = await setup(c)
     _, h = await issue(c, auth, a, {})
     for bad in (
-        {"stream": True},
+        {"stream_options": {"include_usage": True}},
+        {"stream": True, "stream_options": {"include_usage": 1}},
+        {"stream": True, "stream_options": {"include_obfuscation": False}},
+        {"stream": True, "stream_options": None},
+        {"stream": True, "first_token_timeout_ms": 1},
         {"max_tokens": True},
         {"max_completion_tokens": None},
         {"top_p": 0},

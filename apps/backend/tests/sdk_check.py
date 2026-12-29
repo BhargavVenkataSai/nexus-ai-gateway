@@ -35,11 +35,55 @@ def main() -> None:
             )
             assert result.usage.completion_tokens == min(cap, 4)
             assert result.choices[0].finish_reason == ("length" if cap < 4 else "stop")
+        cases: list[tuple[dict[str, Any], int]] = [
+            ({"max_tokens": 1, "stream_options": {"include_usage": True}}, 1),
+            ({"max_completion_tokens": 2, "stream_options": {"include_usage": False}}, 2),
+            ({}, 4),
+        ]
+        for stream_args, n in cases:
+            with complete(stream=True, **stream_args) as stream:
+                chunks = list(stream)
+            assert len({(c.id, c.created, c.model) for c in chunks}) == 1
+            assert all(
+                c.object == "chat.completion.chunk" and c.model == "sdk/text" for c in chunks
+            )
+            if n == 1:
+                summary = chunks.pop()
+                assert summary.choices == [] and summary.usage.completion_tokens == n
+                assert summary.gateway["simulated"] and summary.gateway["output_cap"] == 1
+                assert all("usage" in c.model_fields_set and c.usage is None for c in chunks)
+            else:
+                assert all("usage" not in c.model_fields_set for c in chunks)
+            assert len(chunks) == n + 1
+            assert chunks[0].choices[0].delta.role == "assistant"
+            assert chunks[-1].choices[0].finish_reason == ("length" if n < 4 else "stop")
+            assert "".join(c.choices[0].delta.content or "" for c in chunks) == " ".join(
+                "Simulated reply from text".split()[:n]
+            )
+        # A real socket close after one frame must reach the gateway through Caddy.
+        with complete(stream=True) as partial:
+            assert next(partial).choices[0].delta.content == "Simulated"
+        with transport.stream(
+            "POST",
+            "https://localhost:8443/v1/chat/completions",
+            headers={"Authorization": "Bearer " + fixture["secret"]},
+            json={
+                "model": "sdk/text",
+                "messages": [{"role": "user", "content": "Fixture"}],
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            },
+        ) as wire:
+            assert wire.headers["content-type"].startswith("text/event-stream")
+            body = wire.read()
+            assert body.endswith(b"data: [DONE]\n\n") and body.count(b"[DONE]") == 1
         for bad in (
             {"max_tokens": 1, "max_completion_tokens": 1},
             {"max_tokens": 0},
             {"max_completion_tokens": -1},
             {"n": 2},
+            {"stream_options": {"include_usage": True}},
+            {"stream": True, "stream_options": {"include_obfuscation": True}},
         ):
             try:
                 complete(**bad)
@@ -47,7 +91,7 @@ def main() -> None:
                 assert exc.status_code == 422 and exc.response.headers["x-should-retry"] == "false"
             else:
                 raise AssertionError("Unsupported request succeeded")
-    print("OpenAI Python SDK passed: models, JSON, caps 1/2/512, four 422s")
+    print("OpenAI Python SDK passed: models, JSON, SSE, usage true/false/omitted, six 422s")
 
 
 if __name__ == "__main__":

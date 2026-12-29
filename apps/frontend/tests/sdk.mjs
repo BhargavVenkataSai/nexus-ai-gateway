@@ -24,8 +24,39 @@ for (const [options, cap] of [[{ max_tokens: 1 }, 1], [{ max_completion_tokens: 
   assert.equal(result.choices[0].finish_reason, cap < 4 ? 'length' : 'stop')
   assert.equal(result.usage.completion_tokens, Math.min(cap, 4))
 }
+for (const [options, n] of [
+  [{ max_tokens: 1, stream_options: { include_usage: true } }, 1],
+  [{ max_completion_tokens: 2, stream_options: { include_usage: false } }, 2],
+  [{}, 4],
+]) {
+  const stream = await complete({ ...options, stream: true })
+  const chunks = []
+  for await (const chunk of stream) chunks.push(chunk)
+  for (const chunk of chunks) {
+    assert.equal(chunk.object, 'chat.completion.chunk')
+    assert.equal(chunk.model, 'sdk/text')
+    assert.equal(chunk.id, chunks[0].id)
+    assert.equal(chunk.created, chunks[0].created)
+  }
+  if (n === 1) {
+    const summary = chunks.pop()
+    assert.deepEqual(summary.choices, [])
+    assert.equal(summary.usage.completion_tokens, n)
+    assert.equal(summary.gateway.output_cap, n)
+    assert.equal(summary.gateway.simulated, true)
+    assert.ok(chunks.every(c => c.usage === null))
+  } else {
+    assert.ok(chunks.every(c => !('usage' in c)))
+  }
+  assert.equal(chunks.length, n + 1)
+  assert.equal(chunks[0].choices[0].delta.role, 'assistant')
+  assert.equal(chunks.at(-1).choices[0].finish_reason, n < 4 ? 'length' : 'stop')
+  assert.equal(chunks.map(c => c.choices[0].delta.content ?? '').join(''),
+    'Simulated reply from text'.split(' ').slice(0, n).join(' '))
+}
 for (const invalid of [{ max_tokens: 1, max_completion_tokens: 1 }, { max_tokens: 0 },
-  { max_completion_tokens: -1 }, { n: 2 }]) {
+  { max_completion_tokens: -1 }, { n: 2 }, { stream_options: { include_usage: true } },
+  { stream: true, stream_options: { include_obfuscation: true } }]) {
   await assert.rejects(complete(invalid), e => e.status === 422 && e.headers.get('x-should-retry') === 'false')
 }
-process.stdout.write('OpenAI JavaScript SDK passed: models, JSON, caps 1/2/512, four 422s\n')
+process.stdout.write('OpenAI JavaScript SDK passed: models, JSON, SSE, usage true/false/omitted, six 422s\n')

@@ -1,10 +1,10 @@
-"""Pinned, non-streaming simulator API. No vendor transport is available."""
+"""Pinned simulator API. No vendor transport is available."""
 
-import asyncio
 import time
+from contextlib import ExitStack
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import Field, StrictBool, model_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.api.catalog import GRANTED, check_envelope
 from app.auth.security import Input, security
 from app.db.queries import Row, one, run
+from app.gateway import Dispatch, Gateway, Plan
 from app.providers import simulator
-from app.providers.adapters import ProtocolError
 
 router = APIRouter(prefix="/v1")
 type Cap = Annotated[int, Field(strict=True, gt=0, le=2048)]
@@ -24,18 +24,26 @@ class Message(Input):
     content: str = Field(min_length=1, max_length=8192)
 
 
+class StreamOptions(Input):
+    include_usage: StrictBool = False
+
+
 class Chat(Input):
     model: str = Field(min_length=1, max_length=160)
     messages: list[Message] = Field(min_length=1, max_length=64)
     max_tokens: Cap | None = None
     max_completion_tokens: Cap | None = None
     stream: StrictBool = False
+    stream_options: StreamOptions | None = None
     temperature: float | None = Field(default=None, strict=True, ge=0, le=2, allow_inf_nan=False)
     top_p: float | None = Field(default=None, strict=True, gt=0, le=1, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_chat(self) -> "Chat":
-        if self.stream or {"max_tokens", "max_completion_tokens"} <= self.model_fields_set:
+        if (not self.stream and self.stream_options is not None) or {
+            "max_tokens",
+            "max_completion_tokens",
+        } <= self.model_fields_set:
             raise ValueError
         if any(getattr(self, k) is None for k in self.model_fields_set):
             raise ValueError
@@ -104,19 +112,26 @@ async def models(r: Request) -> Row:
                 | {
                     "object": "model",
                     "owned_by": "simulator",
-                    "capabilities": {"stream": False, "text": True},
+                    "capabilities": {"stream": True, "text": True},
                 }
                 for row in rows.mappings()
             ],
         }
 
 
-def timeout_ms(override: int | None, elapsed: float) -> int:
-    return min(override or 60000, 600000 - int(elapsed * 1000))
+def timeout_ms(
+    override: int | None, elapsed: float, total: float = 600, default: int = 60000
+) -> int:
+    return min(override or default, int(total * 1000) - int(elapsed * 1000))
 
 
 @router.post("/chat/completions")
-async def chat(r: Request, body: Chat) -> Row:
+async def chat(r: Request, body: Chat) -> Response:
+    return Dispatch(r, lambda slots: admit(r, body, slots))
+
+
+async def admit(r: Request, body: Chat, slots: ExitStack) -> Plan:
+    gateway: Gateway = r.app.state.gateway
     cap = body.max_completion_tokens or body.max_tokens or 512
     messages = [m.model_dump() for m in body.messages]
     options = body.model_dump(include={"temperature", "top_p"}, exclude_none=True)
@@ -126,7 +141,8 @@ async def chat(r: Request, body: Chat) -> Row:
         model = await one(
             db,
             f"""SELECT m.id,m.upstream_name,m.output_limit,m.context_limit,
-            m.json_attempt_timeout_ms,p.id AS provider_id,p.envelope {VISIBLE}
+            m.json_attempt_timeout_ms,m.first_token_timeout_ms,p.id AS provider_id,p.envelope
+            {VISIBLE}
             AND m.public_id=:target""",
             **key,
             target=body.model,
@@ -141,80 +157,34 @@ async def chat(r: Request, body: Chat) -> Row:
         if not await r.app.state.probes.check(r.app.state.probes.redis):
             raise HTTPException(503)
         check_envelope(r, key["oid"], model["provider_id"], model["envelope"])
-        limit = timeout_ms(model["json_attempt_timeout_ms"], time.monotonic() - r.state.start)
+        slots.enter_context(gateway.slot(model["provider_id"]))
+        override = model["first_token_timeout_ms" if body.stream else "json_attempt_timeout_ms"]
+        limit = timeout_ms(
+            override,
+            time.monotonic() - r.state.start,
+            gateway.total,
+            30000 if body.stream else 60000,
+        )
         if limit <= 0:
             raise HTTPException(504)
         await run(
             db,
             """INSERT INTO provider_attempts
-            (id,org_id,project_id,key_id,model_id,output_cap,timeout_ms,outcome)
-            VALUES(:rid,:oid,:pid,:kid,:mid,:cap,:ms,'started')""",
+            (id,org_id,project_id,key_id,model_id,output_cap,timeout_ms,outcome,streaming)
+            VALUES(:rid,:oid,:pid,:kid,:mid,:cap,:ms,'started',:stream)""",
             **key,
             rid=rid,
             mid=model["id"],
             cap=cap,
             ms=limit,
+            stream=body.stream,
         )
-    start = time.monotonic()
-    outcome = "failed"
-    prompt = output = None
-    try:
-        async with asyncio.timeout(limit / 1000):
-            result = await simulator.generate_completion(
-                model["upstream_name"], messages, cap, options
-            )
-            if (
-                result.output_tokens is None
-                or result.output_tokens > cap
-                or result.input_tokens is None
-            ):
-                raise ProtocolError
-            if (time.monotonic() - start) * 1000 >= limit:
-                raise TimeoutError
-            prompt, output = result.input_tokens, result.output_tokens
-            outcome = "success"
-    except TimeoutError:
-        outcome = "timeout"
-        raise HTTPException(504) from None
-    except ProtocolError:
-        raise HTTPException(502) from None
-    finally:
-        elapsed = int((time.monotonic() - start) * 1000)
-        async with r.app.state.engine.begin() as db:
-            await run(
-                db,
-                """UPDATE provider_attempts SET outcome=:status,duration_ms=:elapsed,
-                input_tokens=:prompt,output_tokens=:output
-                WHERE id=:rid AND org_id=:oid AND project_id=:pid""",
-                **key,
-                rid=rid,
-                status=outcome,
-                elapsed=elapsed,
-                prompt=prompt,
-                output=output,
-            )
-    return {
-        "id": rid,
-        "object": "chat.completion",
-        "created": int(time.time()),
-        "model": body.model,
-        "choices": [
-            {
-                "index": 0,
-                "message": {"role": "assistant", "content": result.content},
-                "finish_reason": result.finish,
-            }
-        ],
-        "usage": {
-            "prompt_tokens": prompt,
-            "completion_tokens": output,
-            "total_tokens": prompt + output,
-        },
-        "gateway": {
-            "simulated": True,
-            "attempts": 1,
-            "fallback": False,
-            "output_cap": cap,
-            "usage_source": "simulated",
-        },
-    }
+    return Plan(
+        rid,
+        key,
+        body.model,
+        body.stream,
+        bool(body.stream_options and body.stream_options.include_usage),
+        limit,
+        dict(model=model["upstream_name"], messages=messages, cap=cap, options=options),
+    )

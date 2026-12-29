@@ -2,7 +2,7 @@ import asyncio
 import hmac
 import os
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import jwt
@@ -32,6 +32,14 @@ class Address(Input):
     @property
     def canonical(self) -> str:
         return self.email.lower()
+
+
+class Unauthorized(HTTPException):
+    def __init__(
+        self, reason: Literal["expired", "not_yet_valid", "revoked_session", "invalid"]
+    ) -> None:
+        self.reason = reason
+        super().__init__(401)
 
 
 class Security:
@@ -113,8 +121,12 @@ class Security:
             if data["purpose"] != "access" or data["exp"] - data["iat"] != ACCESS_SECONDS:
                 raise ValueError
             return dict(uid=UUID(data["sub"]), sid=UUID(data["sid"]), ver=int(data["ver"]))
+        except jwt.ExpiredSignatureError:
+            raise Unauthorized("expired") from None
+        except jwt.ImmatureSignatureError:
+            raise Unauthorized("not_yet_valid") from None
         except (jwt.InvalidTokenError, ValueError, TypeError, AttributeError):
-            raise HTTPException(401) from None
+            raise Unauthorized("invalid") from None
 
 
 def security(r: Request) -> Security:
@@ -132,14 +144,18 @@ async def actor(r: Request, db: AsyncConnection, exclusive: bool = False) -> Row
         + ("FOR UPDATE" if exclusive else "FOR SHARE"),
         **claims,
     )
-    if not user or not await one(
+    family = await one(
         db,
-        """SELECT id FROM user_sessions
-        WHERE user_id=:uid AND id=:sid AND session_version=:ver AND revoked_at IS NULL
-        AND expires_at>clock_timestamp() FOR SHARE""",
+        """SELECT revoked_at, expires_at<=clock_timestamp() AS expired FROM user_sessions
+        WHERE user_id=:uid AND id=:sid AND session_version=:ver FOR SHARE""",
         **claims,
-    ):
-        raise HTTPException(401)
+    )
+    if family and family["revoked_at"] is not None:
+        raise Unauthorized("revoked_session")
+    if family and family["expired"]:
+        raise Unauthorized("expired")
+    if not user or not family:
+        raise Unauthorized("invalid")
     return user | {"sid": claims["sid"]}
 
 

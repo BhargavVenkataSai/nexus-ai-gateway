@@ -9,7 +9,16 @@ from pydantic import Field, SecretStr, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.limits import refresh_limit, throttle
-from app.auth.security import ACCESS_SECONDS, COOKIE, Address, Input, actor, page, security
+from app.auth.security import (
+    ACCESS_SECONDS,
+    COOKIE,
+    Address,
+    Input,
+    Unauthorized,
+    actor,
+    page,
+    security,
+)
 from app.db.queries import Row, one, run
 
 router = APIRouter(prefix="/api/v1")
@@ -287,8 +296,8 @@ async def refresh(r: Request, response: Response, body: Input) -> Row:
         sid = user["sid"]
         family = await one(
             db,
-            """SELECT id,expires_at FROM user_sessions WHERE id=:sid
-            AND session_version=:ver AND revoked_at IS NULL AND expires_at>clock_timestamp()
+            """SELECT id,expires_at,revoked_at,expires_at<=clock_timestamp() AS expired
+            FROM user_sessions WHERE id=:sid AND session_version=:ver
             FOR UPDATE""",
             sid=sid,
             ver=user["session_version"],
@@ -301,6 +310,10 @@ async def refresh(r: Request, response: Response, body: Input) -> Row:
             sid=sid,
             d=digest,
         )
+        if family and family["revoked_at"] is not None:
+            raise Unauthorized("revoked_session")
+        if family and family["expired"]:
+            raise Unauthorized("expired")
         if not family or not token:
             raise HTTPException(401)
         if token["consumed_at"]:
@@ -313,7 +326,7 @@ async def refresh(r: Request, response: Response, body: Input) -> Row:
             raw = await successor(db, r, family, token["id"])
     # Raising inside the transaction would roll back replay invalidation.
     if token["consumed_at"]:
-        raise HTTPException(401)
+        raise Unauthorized("revoked_session")
     return issue(r, response, user, family, raw)
 
 

@@ -28,7 +28,7 @@ PROJECTION = """id,label,slug,kind,enabled,created_at,version,
     envelope IS NOT NULL AS has_credential"""
 MODEL = """m.id,m.provider_id,m.public_id,m.enabled,m.version,m.created_at,
     m.context_limit,m.output_limit,m.json_attempt_timeout_ms,m.first_token_timeout_ms,
-    false AS streaming,true AS simulated"""
+    true AS streaming,true AS simulated"""
 JOIN = """FROM models m JOIN provider_configurations p
     ON (p.org_id,p.id)=(m.org_id,m.provider_id)"""
 type Credential = Annotated[SecretStr, Field(min_length=1, max_length=4096)]

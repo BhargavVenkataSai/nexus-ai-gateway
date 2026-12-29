@@ -148,7 +148,29 @@ def exercise(client, origin, compose, expect, test_secret, sdk_checks):
     )
     sdk_checks(key["secret"])
     metadata = owner.call("GET", keys, 200)["items"][0]
-    assert metadata["attempts"] == 6 and "secret" not in metadata
+    assert metadata["attempts"] == 14 and "secret" not in metadata
+    expected = "13|1|0"
+    for _ in range(10):
+        counts = compose(
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-U",
+            "nexus_migrate",
+            "-d",
+            "nexus",
+            "-Atc",
+            "SELECT count(*) FILTER (WHERE outcome='success'), "
+            "count(*) FILTER (WHERE outcome='cancelled' AND streaming), "
+            "count(*) FILTER (WHERE outcome='started') FROM provider_attempts",
+            capture=True,
+        )
+        if counts == expected:
+            break
+        time.sleep(0.2)
+    assert counts == expected, counts
+    print("SDK attempts: 13 success, 1 disconnected, 0 started", flush=True)
 
     def denied(expected):
         request = Request(
