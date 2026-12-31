@@ -1,8 +1,31 @@
 # Progress and evidence
 
+## Phase 5 - Simulator routing and recovery probes
+
+**Awaiting approval on `phase-5`.** [Phase 4 CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52957462378) passed before the fast-forward to `539df48` on main. The first Phase 5 commit is [the migration](../apps/backend/migrations/versions/0005_routing.py). The [simulator implementation](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/5f34c8f052063827df5ce571ea37b53411a28cf5) adds project policies and per-attempt admission. All model traffic used the local simulator.
+
+### Evidence for review
+
+| Check | Observed result |
+| --- | --- |
+| [Migration rehearsal](../scripts/verify.py) | Downgraded the isolated stack to base and upgraded to 0004. Captured the full rows of a successful JSON attempt and a cancelled SSE attempt. Both matched after upgrade with only the new request ID and ordinal removed for comparison. Both parent IDs, timestamps and modes matched. |
+| [Selection and policy tests](../apps/backend/tests/test_routing.py) | Priority, cost, latency, availability and weighted tests passed. Invoked all five through chat, checked the compact cost winner and restricted key visibility, and published successive revisions. |
+| [Retry and fallback](../apps/backend/tests/test_routing.py) | A 503 dispatched text, text, compact. The success reported three attempts and fallback. Exhaustion returned 502. A provider 403 ended after one call. A pinned failure dispatched once. Rows shared a policy ID and contiguous ordinals. With one slot, each send held one slot and backoff and exit held zero. |
+| [Timers and stream commitment](../apps/backend/tests/test_routing.py) | JSON used 15 then 1200 ms and SSE used 20 then 1300 ms. Both recorded timeout then success. A 100 ms total budget ended in 504 with one attempt. Invalid input after a role frame allowed fallback. After the first text delta the same error produced one interrupted stream, one attempt and no final marker. |
+| [Shared breaker](../apps/backend/app/breaker.py) | Five failures opened the circuit. Two independent Python processes raced for admission after the test advanced the Redis gate. Exactly one acquired the probe on each race. Failure reopened it and success closed it. Stale success after lease replacement had no effect. The latency sample moved from 80 to 70 ms after a 40 ms observation. |
+| [SDK retry check](../scripts/outages.py) | Redis outage returned 503 over local HTTPS. With two retries enabled, both official clients observed the suppression header and each counted exactly one POST. Normal SDK runs recorded 13 successes, one cancelled stream and zero active attempts. |
+
+### Verification
+
+- [Hosted CI on 5f34c8f](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52969873236/job/164002916535) passed with `81 passed in 87.40s`. The migration comparison and both single-POST SDK counters passed there as well. The [phase-5 workflow](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml?query=branch%3Aphase-5) identifies subsequent evidence-only commits.
+- Local `python scripts/verify.py` ended with `Phase 5 verification passed`. Pytest reported `81 passed in 99.35s`. Eight frontend tests, lint, typing, locked builds, Chrome, local TLS, the long stream, disconnect recovery, both SDKs and separate Redis and PostgreSQL outage rehearsals passed.
+- The host backend subset passed 46 tests with 35 integration tests deselected. Ruff formatting, lint, mypy, script checks, whitespace validation and `python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe` passed. Both tracked-file and history scans reported zero findings. Host frontend lint, eight tests and the typed production build also passed.
+- Earlier runs caught missing authorization matrix entries, a timeout fixture that tripped the five-failure breaker, an ambiguous equal-rank timer fixture and a JavaScript lint error. The final run includes the corrected fixtures and SDK counter.
+- Recovery from process loss and monetary accounting remain outside this simulator phase. A process crash or unavailable final write can leave a started row. No vendor dispatch or production load measurement was performed.
+
 ## Phase 4 · Simulator JSON and SSE
 
-**Awaiting approval on `phase-4`.** Phase 3 passed [branch CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52468904948) before a fast-forward merge to `02cacd0`. [CI on main](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52511235978) also passed. Phase 4 is separate. No live or paid calls, routing, retries, fallback, billing or Phase 5 work.
+**Approved.** Phase 3 passed [branch CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52468904948) before a fast-forward merge to `02cacd0`. [CI on main](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52511235978) also passed.
 
 [Admission](../apps/backend/app/api/inference.py), [transport](../apps/backend/app/gateway.py), [frame parsing](../apps/backend/app/providers/frames.py), [simulator](../apps/backend/app/providers/simulator.py) and [migration 0004](../apps/backend/migrations/versions/0004_transport.py) implement the [API contract](API_SPECIFICATION.md). [ADRs 25 and 26](DECISIONS.md) explain capacity, cancellation and 401 logging. See [engineering notes](ENGINEERING_GUIDE.md), [test strategy](TESTING_STRATEGY.md) and [interview preparation](INTERVIEW_PREPARATION.md).
 
