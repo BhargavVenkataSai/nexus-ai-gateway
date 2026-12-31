@@ -163,7 +163,8 @@ def exercise(client, origin, compose, expect, test_secret, sdk_checks):
             "-Atc",
             "SELECT count(*) FILTER (WHERE outcome='success'), "
             "count(*) FILTER (WHERE outcome='cancelled' AND streaming), "
-            "count(*) FILTER (WHERE outcome='started') FROM provider_attempts",
+            "count(*) FILTER (WHERE outcome='started') FROM provider_attempts a "
+            "JOIN gateway_api_keys k ON a.key_id=k.id WHERE k.label='SDK'",
             capture=True,
         )
         if counts == expected:
@@ -216,6 +217,7 @@ def exercise(client, origin, compose, expect, test_secret, sdk_checks):
     assert owner.cookie and previous != owner.cookie
     print("Expired access rejected, PostgreSQL refresh rotated the cookie", flush=True)
     denied(503)
+    sdk_checks(key["secret"], True)
     owner.call("DELETE", keys + "/" + key["id"], 204)
     denied(401)
     print("Redis down: chat 503, key revocation 204, revoked key 401", flush=True)

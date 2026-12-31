@@ -1,5 +1,9 @@
 # Interview preparation
 
+## Phase 5 walkthrough
+
+Explain how two failed attempts and a successful fallback yield one request and three ordered rows. Show the policy reference, the per-attempt slot count during backoff and the first content boundary. Then race two workers after cooldown, expire the winning lease and deliver an old success. The generation check keeps the newer probe authoritative. Explain why the SDK needs a retry hint on an HTTP error and an explicit zero-retry setting for a lost response.
+
 ## Phase 4 walkthrough
 
 **Why wait to send HTTP 200?** In [Dispatch](../apps/backend/app/gateway.py), an early timeout can still return 504 and an invalid first frame can return 502. Once a text delta is visible, status is fixed. Send a safe error frame if possible and close without a success marker. A heartbeat never commits the response.

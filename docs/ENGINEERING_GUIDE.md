@@ -1,5 +1,11 @@
 # Engineering guide
 
+## Trace a simulator route
+
+Start at [publication and ordering](../apps/backend/app/routing.py). Follow a project grant through [admission](../apps/backend/app/api/inference.py), [shared health](../apps/backend/app/breaker.py) and [dispatch](../apps/backend/app/gateway.py). A tier sorts before every score. Priority uses rank. Cost multiplies the input estimate plus twice the output cap by one for compact and two for text. Latency uses the successful first-output moving average, with rank for cold models. Availability prefers closed circuits to probes. Weighted order draws an exponential sample per candidate with its weight as rate. The permutation has no duplicates. Stable IDs break rank ties.
+
+A model override takes precedence over the policy and server timers. Backoff and output share the ingress deadline. The simulator uses an in-memory HTTPX transport. Local capacity covers one active attempt through cleanup. The lease coordinates probes across processes. Read the history by request_id and ordinal to distinguish a retry from a model change.
+
 The working scope includes health, identity, tenancy and simulator-only JSON and SSE inference. Later gateway sections remain study notes. See the [interview questions](INTERVIEW_PREPARATION.md).
 
 ## Trace a session

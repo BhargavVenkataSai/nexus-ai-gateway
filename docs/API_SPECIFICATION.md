@@ -1,6 +1,6 @@
 # HTTP contract
 
-Phase 4 implements health, identity, organization management, project keys, the simulator catalog, model listing and pinned JSON or SSE chat. See `apps/backend/app/api/`. Interactive API documentation is disabled. Aliases, billing and live provider operations below remain proposals.
+Phase 5 implements simulator-only routing alongside identity, project keys, catalog management, model listing and JSON or SSE chat. The management API prefix is `/api/v1`. The OpenAI-compatible prefix is `/v1`.
 
 ## Conventions
 
@@ -58,16 +58,21 @@ Switch to the project bearer for GET `/v1/models` and POST `/v1/chat/completions
 {"model":"demo/text","messages":[{"role":"user","content":"Hello"}],"max_completion_tokens":2}
 ```
 
-The simulator returns `Simulated reply` with finish reason `length`, synthetic usage and `gateway.output_cap=2`. Its input estimate uses UTF-8 bytes plus four per turn. The context limit is 8192 and the output limit is 2048. Omit both caps for 512. Supplying both, nulls, unsupported fields or an invalid turn order returns 422. Each accepted request makes one pinned attempt with no routing or automatic retry. Use `stream:true` for [server-sent events](#streaming-and-failures). The simulator emits one word per delta. An optional `stream_options` object accepts only a strict boolean `include_usage`. Set it to true for a final summary with synthetic usage and gateway metadata. JSON requests reject that object. Timeouts and limits cannot be set by chat callers.
+The simulator returns `Simulated reply` with finish reason `length`, synthetic usage and `gateway.output_cap=2`. Its input estimate uses UTF-8 bytes plus four per turn. The context limit is 8192 and the output limit is 2048. Omit both caps for 512. Supplying both, nulls, unsupported fields or an invalid turn order returns 422. Exact names dispatch once. An explicit route may retry or switch candidates before the response starts. Use `stream:true` for [server-sent events](#streaming-and-failures). The simulator emits one word per delta. An optional `stream_options` object accepts only a strict boolean `include_usage`. Set it to true for a final summary with synthetic usage and gateway metadata. JSON requests reject that object. Timeouts and limits cannot be set by chat callers.
 
-Each process permits eight active dispatches with at most four per provider configuration across JSON and SSE. Saturation returns 503 with `Retry-After: 1` and `x-should-retry: false` before an attempt is created. A malformed provider response returns 502 before commitment. After commitment an interruption ends with a safe error event when writable, without `[DONE]`. The wider routing and budget contracts below describe future behavior.
+Each process permits eight active dispatches with at most four per provider configuration across JSON and SSE. Saturation returns 503 with `Retry-After: 1` and `x-should-retry: false` before an attempt is created. A malformed provider response returns 502 before commitment. After commitment an interruption ends with a safe error event when writable, without `[DONE]`. Budget enforcement is planned for Phase 6.
+
+### Project routes
+
+Read `project_model_id` from `GET P/models` for each enabled grant. Owners and administrators publish with `POST P/routes` using the route example below. A 201 response includes the immutable policy, ID, revision and creation time. Posting the same alias creates another revision. `GET P/routes` lists revisions for project readers. A generation request snapshots the latest revision when it resolves `route/support`. The response names the selected public model. The caller cannot inject a policy or force a simulated failure.
+
+Use 1 to 16 distinct project model IDs, integer tiers and ranks from 0 to 10000 and weights from 1 to 10000. Unknown or out-of-project grants return 404. A route with no visible candidates is hidden. Disabled grants and model restrictions apply again to each dispatch. JSON and SSE summaries expose `gateway.attempts` and `gateway.fallback`. Fallback means the dispatched model changed. The maximum is three attempts including at most one retry per candidate. Exact names dispatch once. A committed stream cannot switch candidates.
 
 ### Planned gateway management
 
 | Method and path | Input and result |
 | --- | --- |
 | POST O/models/{id}/prices | Append effective price with source and rates per million. Breaker settings and key RPM are also future work. |
-| GET or POST P/routes, PUT or DELETE P/routes/{id} | Read, publish validated revision, replace or deactivate. Reject duplicate candidates, invalid weights or incompatible advertised capabilities. |
 | GET or PUT O/limits, GET or PUT P/limits | Read or set capacity and refill by scope and dimension. Validate target belongs to scope. Key-specific limits also editable through key settings. |
 | GET or PUT O/budget, GET or PUT P/budget | Set monthly USD cap or null, hard or soft mode and warning fraction. Return month, spent, held and warning state. |
 | POST P/playground/completions | Same schema and controls as chat, authenticated by membership. Use project plus user quotas. Comparison sends two separately billed requests with individual cancellation. |
@@ -110,7 +115,9 @@ Analytics counts each logical request once. Return success, failure, cancelled a
 
 `GET /v1/models` requires `models:read`. Return an OpenAI-style list of enabled, authorized public model IDs and route aliases with object, owned_by and capability metadata. Describe alias guarantees using the intersection of approved candidates. Health is advisory and checked at dispatch.
 
-`POST /v1/chat/completions` requires `chat:write`. Validate explicit model restrictions on every underlying candidate. Playground uses the same service. Prefix exact public names with a configuration slug and routes with `route/`. Reserve the route namespace. A pinned model permits only same-model retries. No implicit provider substitution.
+`POST /v1/chat/completions` requires `chat:write`. Validate explicit model restrictions on every underlying candidate. Playground uses the same service. Prefix exact public names with a configuration slug and routes with `route/`. Reserve the route namespace. Pinned names receive one dispatch. No implicit provider substitution.
+
+#### Route example
 
 Example route configuration using synthetic IDs resolved from the demo catalog. The actual control API uses project model UUIDs.
 

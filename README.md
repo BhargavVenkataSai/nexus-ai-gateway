@@ -2,7 +2,7 @@
 
 [![Foundation checks](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml/badge.svg)](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml)
 
-Phase 4 supports pinned JSON and streaming chat with scoped project keys. **Simulator only.** Both official OpenAI SDKs connect to local HTTPS. No vendor credentials are needed. Routing, billing and further management screens remain future work.
+Phase 5 supports JSON and streaming chat with exact models and versioned project routes. Both official OpenAI SDKs connect to the local simulator over HTTPS. Routing uses synthetic cost and measured simulator latency.
 
 ## Run locally
 
@@ -63,12 +63,12 @@ Run `python scripts/init_env.py` before upgrading an existing setup. It appends 
 
 1. Sign in and use your management bearer token to configure an enabled simulator. Discover its models, enable a model and grant it to a project. The [API walkthrough](docs/API_SPECIFICATION.md#simulator-setup) gives request bodies and paths.
 2. Issue a project key for `models:read` and `chat:write`. Save the secret from the creation response privately. To replace a lost key, issue another and revoke the old one.
-3. Use that key as the bearer at `https://localhost:8443/v1/models` and `https://localhost:8443/v1/chat/completions`. Requests use exact model names such as `demo/text`. JSON replies carry `gateway.simulated=true`.
+3. Use that key as the bearer at `https://localhost:8443/v1/models` and `https://localhost:8443/v1/chat/completions`. Use an exact name such as `demo/text`, or publish a [project route](docs/API_SPECIFICATION.md#project-routes) and request `route/support`. JSON replies carry `gateway.simulated=true`.
 4. To stream, add `"stream":true,"stream_options":{"include_usage":true}` to the [chat example](docs/API_SPECIFICATION.md#simulator-setup). Expect a finish event, one usage summary and `[DONE]`. A missing marker means the response is incomplete.
 
 For an automated walkthrough, the verification command below provisions disposable accounts and a scoped key, invokes both official SDKs over local HTTPS and checks a real stream disconnect and revokes the key while Redis is down. The suite includes a real-time stream lasting just over a minute.
 
-## Verify Phase 4
+## Verify Phase 5
 
 The browser harness uses installed Google Chrome, Node 26.15.1 on PATH and the locked frontend packages. Run `npm ci --engine-strict` in `apps/frontend` first on a clean checkout. Return to the repository root.
 

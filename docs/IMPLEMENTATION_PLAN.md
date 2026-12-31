@@ -1,6 +1,6 @@
 # Nexus AI Gateway implementation plan
 
-**Phase 3 approved and merged. Phase 4 only.** Work on `phase-4` covers bounded simulator transport, JSON and SSE, disconnect handling and safe authentication diagnostics. Keep the branch unmerged pending approval. No paid or live provider calls, deployment, releases or Phase 5 work.
+**Phase 4 approved and merged. Phase 5 under review.** Simulator-only reliability work lives on `phase-5`. The next gate is approval of the migration, routing behavior and verification evidence.
 
 ## Review map
 
@@ -62,4 +62,4 @@ After the Phase 6 gate passes, tag the verified commit locally as `v0.1.0-demo`.
 | UI and ledger totals disagree | 7–9 | Compare known synthetic attempts with SQL totals and charts, including retries and cancellations. |
 | Portfolio demo mistaken for live validation | 10–11 | Label simulated data in every view and report only executed measurements. |
 
-**Review gate.** Stop after the Phase 4 evidence in PROGRESS.md. Merging and starting Phase 5 require approval.
+**Review gate.** Stop after the Phase 5 evidence in PROGRESS.md. Merging and starting Phase 6 require approval.

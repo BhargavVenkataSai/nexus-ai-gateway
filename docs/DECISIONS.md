@@ -140,3 +140,11 @@ Use direct ASGI sends and a disconnect watcher. Wait for text or a verified term
 ## ADR 26 · Keep authentication diagnostics private
 
 To investigate intermittent 401s, attach a fixed reason code to the correlated request log. Classify verified JWT time failures and stored session expiry or revocation separately. Use a generic invalid code for other failures. Do not log claim values or include diagnostic details in the response.
+
+## ADR 27 · Preserve request identity across attempts
+
+Pin the policy revision once. Persist the request and its first dispatch together and give each additional dispatch its own UUID and ordinal. Recheck grants, credentials, context, capacity and health on every send. Exact names stay pinned. A transient failure can advance a route before commitment. The first downstream headers close that option even if a write subsequently fails. Always leave the capacity context before sleeping or advancing.
+
+## ADR 28 · Lease one simulator probe across workers
+
+Use Redis TIME and one atomic Lua transition per admission or result. Five eligible failures open a circuit for 30 seconds. The first eligible worker acquires an exclusive probe through the remaining total deadline plus five seconds. Rotate the generation at opening, probe acquisition and completion. Ignore stale reports. Keep retry admission under a shared 30-per-minute window per provider configuration, with one same-candidate retry and a maximum of three dispatches per request. Use full jitter up to 200 ms for that one repeat. These are development settings. A process crash may leave a started attempt until recovery is implemented.

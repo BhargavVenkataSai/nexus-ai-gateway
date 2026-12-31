@@ -13,19 +13,36 @@ def main() -> None:
     fixture = json.load(sys.stdin)
     context = ssl.create_default_context(cadata=fixture["ca"])
     transport = httpx2.Client(verify=context, trust_env=False, follow_redirects=False, timeout=10)
+    calls = 0
+
+    def count(request: httpx2.Request) -> None:
+        nonlocal calls
+        calls += 1
+
+    transport.event_hooks["request"].append(count)
     with OpenAI(
         api_key=fixture["secret"],
         base_url="https://localhost:8443/v1",
-        max_retries=0,
+        max_retries=2 if fixture["outage"] else 0,
         http_client=transport,
     ) as client:
-        assert [model.id for model in client.models.list().data] == ["sdk/text"]
 
         def complete(**kwargs: Any) -> Any:
             return client.chat.completions.create(
                 model="sdk/text", messages=[{"role": "user", "content": "Fixture"}], **kwargs
             )
 
+        if fixture["outage"]:
+            try:
+                complete()
+            except APIStatusError as exc:
+                assert exc.status_code == 503 and exc.response.headers["x-should-retry"] == "false"
+                assert calls == 1
+                print("Python SDK 503 with two retries enabled: one POST")
+                return
+            raise AssertionError("Expected Redis outage")
+
+        assert [model.id for model in client.models.list().data] == ["sdk/text"]
         for options, cap in (({"max_tokens": 1}, 1), ({"max_completion_tokens": 2}, 2), ({}, 512)):
             result = complete(**options)
             assert result.model == "sdk/text" and result.object == "chat.completion"

@@ -2,6 +2,7 @@
 
 import re
 from collections import defaultdict
+from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
@@ -81,6 +82,13 @@ async def test_protected_actions(client: AsyncClient, role: str) -> None:
     key = keys + "/" + seeded.json()["id"]
     await check("catalog", "GET", org + "/models", 200)
     await check("catalog", "GET", project + "/models", 200)
+    await check("catalog", "GET", project + "/routes", 200)
+    route = {
+        "alias": "help",
+        "strategy": "priority",
+        "candidates": [{"project_model_id": str(uuid4()), "tier": 0, "rank": 1}],
+    }
+    await check("gateway", "POST", project + "/routes", 404 if manager else 403, route)
     writes: list[tuple[str, str, int, object]] = [
         ("GET", providers, 200, None),
         ("POST", providers, 201, provider | {"label": "Second", "slug": "second"}),

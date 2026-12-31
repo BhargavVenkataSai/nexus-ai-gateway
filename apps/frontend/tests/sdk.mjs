@@ -4,16 +4,29 @@ import { readFileSync } from 'node:fs'
 import { setDefaultCACertificates } from 'node:tls'
 import assert from 'node:assert/strict'
 
-const { secret, ca } = JSON.parse(readFileSync(0, 'utf8'))
+const { secret, ca, outage } = JSON.parse(readFileSync(0, 'utf8'))
 setDefaultCACertificates([ca])
+let calls = 0
 const client = new OpenAI({
-  apiKey: secret, baseURL: 'https://localhost:8443/v1', maxRetries: 0, timeout: 10000,
+  apiKey: secret, baseURL: 'https://localhost:8443/v1', maxRetries: outage ? 2 : 0,
+  fetch: (...args) => {
+    calls++
+    return globalThis.fetch(...args)
+  },
+  timeout: 10000,
   fetchOptions: { redirect: 'error' },
 })
-assert.deepEqual((await client.models.list()).data.map(m => m.id), ['sdk/text'])
 const complete = options => client.chat.completions.create({
   model: 'sdk/text', messages: [{ role: 'user', content: 'Fixture' }], ...options,
 })
+if (outage) {
+  await assert.rejects(complete({}), e => e.status === 503 &&
+    e.headers.get('x-should-retry') === 'false')
+  assert.equal(calls, 1)
+  process.stdout.write('JavaScript SDK 503 with two retries enabled: one POST\n')
+  process.exit(0)
+}
+assert.deepEqual((await client.models.list()).data.map(m => m.id), ['sdk/text'])
 for (const [options, cap] of [[{ max_tokens: 1 }, 1], [{ max_completion_tokens: 2 }, 2], [{}, 512]]) {
   const result = await complete(options)
   assert.equal(result.object, 'chat.completion')

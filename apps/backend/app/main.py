@@ -18,6 +18,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app import routing
 from app.api import accounts, catalog, inference, keys, tenants
 from app.api.health import Probes, router
 from app.auth.security import Security, Unauthorized, security
@@ -203,4 +204,5 @@ app.include_router(accounts.router)
 app.include_router(tenants.router)
 app.include_router(catalog.router)
 app.include_router(keys.router)
+app.include_router(routing.router)
 app.include_router(inference.router)

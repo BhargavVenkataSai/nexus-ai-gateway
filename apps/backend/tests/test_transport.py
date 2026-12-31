@@ -10,6 +10,7 @@ import pytest
 from httpx import AsyncClient, Response
 from starlette.types import Message
 
+from app.breaker import health_key
 from app.db.queries import Row, one
 from app.gateway import Gateway
 from app.main import app
@@ -232,6 +233,13 @@ async def test_stream_deadlines_and_protocol(
         ("idle", 200),
         ("total", 200),
     ]:
+        if scenario == "total":
+            # The preceding five failures deliberately open this model's circuit.
+            async with app.state.engine.begin() as db:
+                record = await one(
+                    db, "SELECT org_id,provider_id,id FROM models WHERE id=:mid", mid=ids[0]
+                )
+            await app.state.cache.delete(health_key(record))
         pool.idle = 0.08 if scenario == "idle" else 1.0
         pool.total = 0.3 if scenario == "total" else 3.0
         res = await c.post(c.base_url.join(CHAT), headers=headers, json=STREAM)

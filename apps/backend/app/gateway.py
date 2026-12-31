@@ -1,16 +1,17 @@
-"""Single pinned dispatch with bounded capacity and downstream backpressure."""
+"""Simulator dispatch with bounded capacity and downstream backpressure."""
 
 import asyncio
 import json
 import logging
+import random
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Self
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException, Request, Response
@@ -18,10 +19,16 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.types import Receive, Scope, Send
 
+from app import breaker
 from app.db.queries import Row, run
 from app.providers import simulator
 from app.providers.adapters import ProtocolError
 from app.providers.frames import Complete, Finish, deltas
+from app.routing import Policy
+
+
+class ProviderStatus(Exception):
+    pass
 
 
 class Gateway:
@@ -71,8 +78,13 @@ class Plan:
     model: str
     stream: bool
     include_usage: bool
-    limit: int
+    candidates: list[Row]
+    policy_id: UUID | None
+    policy: Policy | None
     payload: Row
+    limit: int = 0
+    attempts: int = 0
+    fallback: bool = False
 
 
 def frame(data: Row) -> bytes:
@@ -82,37 +94,181 @@ def frame(data: Row) -> bytes:
 class Dispatch(Response):
     """Own the response until the last write or disconnect, including pre-header waits."""
 
-    def __init__(self, r: Request, admit: Callable[[ExitStack], Awaitable[Plan]]):
+    def __init__(
+        self,
+        r: Request,
+        admit: Callable[[], Awaitable[Plan]],
+        refresh: Callable[[UUID], Awaitable[Row]],
+    ):
         super().__init__()
         self.r = r
         self.gateway: Gateway = r.app.state.gateway
         self.admit = admit
+        self.refresh = refresh
+        self.idle = self.gateway.idle
+        self.first_ms = 0
         self.deadline: float = r.state.start + self.gateway.total
         self.committed = False
         self.outcome = "failed"
         self.usage: Row = {}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        with ExitStack() as slots:
-            plan = await self.admit(slots)
-            self.r.state.admission_timer.reschedule(None)
-            start = time.monotonic()
-            try:
-                task = asyncio.create_task(self.execute(plan, send, start))
-                watcher = asyncio.create_task(self.watch(receive, task))
+        task = asyncio.create_task(self.route(send))
+        watcher = asyncio.create_task(self.watch(receive, task))
+        try:
+            await task
+        except asyncio.CancelledError:
+            if (current := asyncio.current_task()) and current.cancelling():
+                raise
+        except OSError:
+            return
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+
+    async def route(self, send: Send) -> None:
+        p = await self.admit()
+        self.r.state.admission_timer.reschedule(None)
+        budget = 1
+        retries = 0
+        if p.policy:
+            budget = p.policy.max_attempts
+            retries = p.policy.same_candidate_retries
+            self.idle = min(self.idle, p.policy.idle_timeout_ms / 1000)
+            self.deadline = min(
+                self.deadline, self.r.state.start + p.policy.max_total_timeout_ms / 1000
+            )
+        error = HTTPException(503, headers={"Retry-After": "1"})
+        for model in p.candidates:
+            for repeat in range(retries + 1):
+                if p.attempts >= budget:
+                    raise error
+                if repeat:
+                    if not await breaker.retry_allowed(self.r.app.state.cache, model):
+                        break
+                    await self.backoff()
                 try:
-                    await task
-                finally:
-                    watcher.cancel()
-                    await asyncio.gather(watcher, return_exceptions=True)
+                    async with asyncio.timeout(self.deadline - time.monotonic()):
+                        current = await self.refresh(model["id"])
+                except TimeoutError:
+                    raise HTTPException(504) from None
+                if not current or not self.compatible(p, current):
+                    break
+                if (
+                    self.gateway.active.total() >= self.gateway.capacity
+                    or self.gateway.active[current["provider_id"]] >= self.gateway.per_provider
+                ):
+                    break
+                with self.gateway.slot(current["provider_id"]):
+                    token = await breaker.acquire(
+                        self.r.app.state.cache,
+                        current,
+                        max(1, int((self.deadline - time.monotonic()) * 1000) + 5000),
+                    )
+                    if not token:
+                        break
+                    try:
+                        await self.begin(p, current)
+                    except BaseException:
+                        await breaker.report(self.r.app.state.cache, current, token, "neutral", 0)
+                        raise
+                    error_or_none = await self.attempt(p, current, token, send)
+                if error_or_none is None:
+                    return
+                error = error_or_none
+                if not self.transient or self.committed:
+                    raise error
+        raise error
+
+    def compatible(self, p: Plan, model: Row) -> bool:
+        cap = p.payload["cap"]
+        return bool(
+            cap <= model["output_limit"]
+            and simulator.input_size(p.payload["messages"]) + cap <= model["context_limit"]
+        )
+
+    async def backoff(self) -> None:
+        delay = random.uniform(0, 0.2)
+        if time.monotonic() + delay >= self.deadline:
+            raise HTTPException(504)
+        await asyncio.sleep(delay)
+
+    async def begin(self, p: Plan, m: Row) -> None:
+        field = "first_token_timeout_ms" if p.stream else "json_attempt_timeout_ms"
+        default = 30000 if p.stream else 60000
+        limit = m[field] or (getattr(p.policy, field) if p.policy else default)
+        n = p.attempts + 1
+        self.attempt_id = p.rid if n == 1 else str(uuid4())
+        async with self.r.app.state.engine.begin() as db:
+            if n == 1:
+                await run(
+                    db,
+                    """INSERT INTO gateway_requests
+                    (id,org_id,project_id,key_id,policy_id,streaming)
+                    VALUES(:rid,:oid,:pid,:kid,:policy,:stream)""",
+                    **p.key,
+                    rid=p.rid,
+                    policy=p.policy_id,
+                    stream=p.stream,
+                )
+                self.initial = m["id"]
+            p.limit = min(limit, int((self.deadline - time.monotonic()) * 1000))
+            if p.limit <= 0:
+                raise HTTPException(504)
+            await run(
+                db,
+                """INSERT INTO provider_attempts
+                (id,request_id,ordinal,org_id,project_id,key_id,model_id,
+                output_cap,timeout_ms,outcome,streaming)
+                VALUES(:aid,:rid,:n,:oid,:pid,:kid,:mid,:cap,:ms,'started',:stream)""",
+                **p.key,
+                aid=self.attempt_id,
+                rid=p.rid,
+                n=n,
+                mid=m["id"],
+                cap=p.payload["cap"],
+                ms=p.limit,
+                stream=p.stream,
+            )
+        p.attempts = n
+        p.fallback = m["id"] != self.initial
+        p.model = m["public_id"]
+        p.payload["model"] = m["upstream_name"]
+
+    async def attempt(self, p: Plan, m: Row, token: bytes, send: Send) -> HTTPException | None:
+        self.outcome = "failed"
+        self.usage = {}
+        self.transient = False
+        self.first_ms = 0
+        self.started = time.monotonic()
+        try:
+            await self.execute(p, send, self.started)
+        except HTTPException as exc:
+            return exc
+        except (asyncio.CancelledError, OSError):
+            self.outcome = "cancelled"
+            raise
+        finally:
+            cleanup = asyncio.create_task(self.finish(p, m, token))
+            try:
+                await asyncio.shield(cleanup)
             except asyncio.CancelledError:
-                self.outcome = "cancelled"
-                if (current := asyncio.current_task()) and current.cancelling():
-                    raise
-            except OSError:
-                self.outcome = "cancelled"
-            finally:
-                await asyncio.shield(self.finalize(plan, start))
+                await cleanup
+                raise
+        return None
+
+    async def finish(self, p: Plan, m: Row, token: bytes) -> None:
+        await self.finalize(p, self.started)
+        result = "neutral"
+        if self.outcome == "success":
+            result = "success"
+        elif self.outcome != "cancelled" and self.transient:
+            result = "failure"
+        try:
+            await breaker.report(self.r.app.state.cache, m, token, result, self.first_ms)
+        except HTTPException:
+            if not self.committed:
+                raise
 
     async def watch(self, receive: Receive, task: asyncio.Task[None]) -> None:
         while (await receive())["type"] != "http.disconnect":
@@ -127,7 +283,7 @@ class Dispatch(Response):
                 input_tokens=:prompt,output_tokens=:output
                 WHERE id=:rid AND org_id=:oid AND project_id=:pid AND outcome='started'""",
                 **p.key,
-                rid=p.rid,
+                rid=self.attempt_id,
                 status=self.outcome,
                 elapsed=int((time.monotonic() - start) * 1000),
                 prompt=self.usage.get("prompt_tokens"),
@@ -136,6 +292,7 @@ class Dispatch(Response):
 
     async def write(self, send: Send, body: bytes, last: bool = False) -> None:
         if not self.committed:
+            self.first_ms = max(1, int((time.monotonic() - self.started) * 1000))
             self.committed = True
             await send(
                 {
@@ -159,14 +316,19 @@ class Dispatch(Response):
                     "POST", "/stream" if p.stream else "/json", json=p.payload
                 ) as response:
                     if response.status_code != 200:
-                        raise ProtocolError
+                        self.transient = response.status_code in (429, 500, 502, 503, 504)
+                        raise ProviderStatus
                     await self.deliver(p, response, timer, send, end)
             self.outcome = "success"
             return
         except (TimeoutError, httpx.TimeoutException):
             self.outcome = "timeout"
+            self.transient = True
             status, code = 504, "attempt_timeout"
-        except (ProtocolError, ValidationError, httpx.HTTPError):
+        except (ProtocolError, ValidationError, httpx.TransportError):
+            self.transient = True
+            status, code = 502, "provider_failure"
+        except (ProviderStatus, httpx.HTTPError):
             status, code = 502, "provider_failure"
         except OSError:
             raise
@@ -180,6 +342,7 @@ class Dispatch(Response):
                     }
                 )
             )
+            self.transient = False
             status, code = 500, "internal_error"
         if not self.committed:
             raise HTTPException(status)
@@ -214,8 +377,8 @@ class Dispatch(Response):
         cap = p.payload["cap"]
         gateway = {
             "simulated": True,
-            "attempts": 1,
-            "fallback": False,
+            "attempts": p.attempts,
+            "fallback": p.fallback,
             "output_cap": cap,
             "usage_source": "simulated",
         }
@@ -245,6 +408,7 @@ class Dispatch(Response):
                     ],
                 }
             )
+            self.first_ms = max(1, int((time.monotonic() - self.started) * 1000))
             self.committed = True
             await reply(self.r.scope, self.r.receive, send)
             return
@@ -255,7 +419,7 @@ class Dispatch(Response):
             now = time.monotonic()
             if now >= end:
                 raise TimeoutError
-            end = min(self.deadline, now + self.gateway.idle)
+            end = min(self.deadline, now + self.idle)
             timer.reschedule(asyncio.get_running_loop().time() + end - now)
             delta: Row = {"role": "assistant"} if first else {}
             first = False

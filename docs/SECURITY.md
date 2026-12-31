@@ -1,5 +1,7 @@
 # Security design and threat model
 
+Phase 5 restricts policy publication to project managers and validates each grant within its organization and project. The gateway applies project and key filters when resolving an alias and checks revocation and enabled state before every send. Route bodies accept only simulator grant IDs, selection settings and bounded timers. Redis health keys contain organization, provider configuration and model UUIDs. Redis admission failures return 503. A client can see a public model ID, attempt count and fallback flag. It receives no upstream error body, circuit lease, envelope or key digest.
+
 Phase 4 extends identity and tenancy with scoped project authentication and simulator-only inference. No full security assessment has been performed. Treat clients, browser input, provider output and forwarded headers as untrusted.
 
 ## Transport and authentication diagnostics

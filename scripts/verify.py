@@ -165,13 +165,66 @@ def main() -> None:
         run("backend-checks", "ruff", "format", "--check", ".")
         run("backend-checks", "ruff", "check", ".")
         run("backend-checks", "mypy")
+        run("migrate", "alembic", "downgrade", "base")
+        expect(503, 503)
+        run("migrate", "alembic", "upgrade", "0004_transport")
+
+        def sql(statement: str) -> str:
+            return compose(
+                "exec",
+                "-T",
+                "postgres",
+                "psql",
+                "-U",
+                "nexus_migrate",
+                "-d",
+                "nexus",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-Atc",
+                statement,
+                capture=True,
+            ).strip()
+
+        # Exercise the backfill on both JSON and interrupted SSE before creating test tenants.
+        sql("""DO $$ DECLARE
+            u uuid; o uuid; p uuid; k uuid; cfg uuid; m uuid;
+        BEGIN
+            INSERT INTO users(email_canonical,name,password_hash)
+                VALUES('migration@example.test','fixture','unused') RETURNING id INTO u;
+            INSERT INTO organizations(name,slug) VALUES('fixture','fixture') RETURNING id INTO o;
+            INSERT INTO projects(org_id,name,slug)
+                VALUES(o,'fixture','fixture') RETURNING id INTO p;
+            INSERT INTO gateway_api_keys(org_id,project_id,label,creator_id,display_prefix,
+                digest,scopes,restricted)
+                VALUES(o,p,'fixture',u,'fixture',decode(repeat('00',32),'hex'),
+                ARRAY['chat:write'],false) RETURNING id INTO k;
+            INSERT INTO provider_configurations(org_id,label,slug,kind,enabled)
+                VALUES(o,'fixture','fixture','simulator',true) RETURNING id INTO cfg;
+            INSERT INTO models(org_id,provider_id,upstream_name,public_id)
+                VALUES(o,cfg,'text','fixture/text') RETURNING id INTO m;
+            INSERT INTO project_models(org_id,project_id,model_id) VALUES(o,p,m);
+            INSERT INTO provider_attempts(org_id,project_id,key_id,model_id,
+                output_cap,timeout_ms,outcome,streaming,duration_ms,input_tokens,output_tokens)
+                VALUES(o,p,k,m,32,450,'success',false,28,7,4),
+                      (o,p,k,m,64,210,'cancelled',true,13,NULL,NULL);
+        END $$""")
+        sql("CREATE TABLE legacy_snapshot AS SELECT * FROM provider_attempts")
+        run("migrate", "alembic", "upgrade", "head")
+        expect(200, 200)
+        preserved = sql("""SELECT count(*) FROM provider_attempts a
+            JOIN legacy_snapshot old ON (to_jsonb(a)-'ordinal'-'request_id')=to_jsonb(old)
+            JOIN gateway_requests r ON r.id=a.id AND a.request_id=r.id AND a.ordinal=1
+            AND r.created_at=old.created_at AND r.streaming=old.streaming""")
+        assert preserved == "2", preserved
+        print(
+            "Migration 0005 preserved both original attempts and request identities",
+            flush=True,
+        )
+        sql("DROP TABLE legacy_snapshot")
         run("backend-checks", "pytest", "-v", "-s")
         run("frontend-checks", "npm", "run", "lint")
         run("frontend-checks", "npm", "test")
-        run("migrate", "alembic", "downgrade", "base")
-        expect(503, 503)
-        run("migrate", "alembic", "upgrade", "head")
-        expect(200, 200)
         subprocess.run(
             ["node", "apps/frontend/tests/browser.mjs", origin, project],
             cwd=ROOT,
@@ -179,7 +232,7 @@ def main() -> None:
             check=True,
         )
 
-        def sdk_checks(secret: str) -> None:
+        def sdk_checks(secret: str, outage: bool = False) -> None:
             # Share only Caddy's network namespace. Both SDKs use loopback TLS
             # and receive the disposable key and public CA via stdin.
             proxy = compose("ps", "-q", "frontend", capture=True)
@@ -199,7 +252,7 @@ def main() -> None:
                         *command,
                     ],
                     check=False,
-                    input=json.dumps({"ca": ca, "secret": secret}),
+                    input=json.dumps({"ca": ca, "secret": secret, "outage": outage}),
                     capture_output=True,
                     text=True,
                     timeout=90,
@@ -210,7 +263,7 @@ def main() -> None:
                 print(result.stdout.strip(), flush=True)
 
         exercise(client, origin, compose, expect, env["JWT_SECRET"], sdk_checks)
-        print("Phase 4 verification passed", flush=True)
+        print("Phase 5 verification passed", flush=True)
     finally:
         compose("down", "--volumes", "--timeout", "15")
 

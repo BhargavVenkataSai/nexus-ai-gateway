@@ -1,19 +1,20 @@
-"""Pinned simulator API. No vendor transport is available."""
+"""Routed simulator API. No vendor transport is available."""
 
-import time
-from contextlib import ExitStack
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import Field, StrictBool, model_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app import breaker
 from app.api.catalog import GRANTED, check_envelope
 from app.auth.security import Input, Unauthorized, security
 from app.db.queries import Row, one, run
-from app.gateway import Dispatch, Gateway, Plan
+from app.gateway import Dispatch, Plan
 from app.providers import simulator
+from app.routing import Policy, ordered
 
 router = APIRouter(prefix="/v1")
 type Cap = Annotated[int, Field(strict=True, gt=0, le=2048)]
@@ -103,9 +104,20 @@ async def models(r: Request) -> Row:
     async with r.app.state.engine.begin() as db:
         key = await authorize(r, db, "models:read")
         rows = await db.execute(
-            text(f"""SELECT m.public_id AS id,
+            text(f"""WITH visible AS (
+            SELECT pm.id AS grant_id,m.public_id AS id,
             floor(extract(epoch FROM m.created_at))::bigint AS created,
-            m.output_limit,m.context_limit {VISIBLE} ORDER BY m.public_id"""),
+            m.output_limit,m.context_limit {VISIBLE}
+            ), latest AS (
+            SELECT DISTINCT ON (alias) alias,policy,created_at FROM routing_policies
+            WHERE org_id=:oid AND project_id=:pid ORDER BY alias,revision DESC)
+            SELECT id,created,output_limit,context_limit FROM visible
+            UNION ALL
+            SELECT 'route/'||l.alias,floor(extract(epoch FROM l.created_at))::bigint,
+                min(v.output_limit),min(v.context_limit)
+            FROM latest l CROSS JOIN LATERAL jsonb_array_elements(l.policy->'candidates') c
+            JOIN visible v ON v.grant_id=CAST(c->>'project_model_id' AS uuid)
+            GROUP BY l.alias,l.created_at ORDER BY id"""),
             key,
         )
         return {
@@ -130,64 +142,82 @@ def timeout_ms(
 
 @router.post("/chat/completions")
 async def chat(r: Request, body: Chat) -> Response:
-    return Dispatch(r, lambda slots: admit(r, body, slots))
+    return Dispatch(r, lambda: admit(r, body), lambda mid: refresh(r, mid))
 
 
-async def admit(r: Request, body: Chat, slots: ExitStack) -> Plan:
-    gateway: Gateway = r.app.state.gateway
+SELECT_MODEL = (
+    """SELECT m.id,m.public_id,m.upstream_name,m.output_limit,m.context_limit,
+    m.json_attempt_timeout_ms,m.first_token_timeout_ms,p.id AS provider_id,p.envelope,
+    m.org_id,pm.id AS grant_id """
+    + VISIBLE
+)
+
+
+async def refresh(r: Request, mid: UUID) -> Row:
+    async with r.app.state.engine.begin() as db:
+        key = await authorize(r, db, "chat:write")
+        model = await one(db, SELECT_MODEL + " AND m.id=:mid", **key, mid=mid)
+        if model:
+            check_envelope(r, key["oid"], model["provider_id"], model["envelope"])
+        return model
+
+
+async def admit(r: Request, body: Chat) -> Plan:
     cap = body.max_completion_tokens or body.max_tokens or 512
     messages = [m.model_dump() for m in body.messages]
     options = body.model_dump(include={"temperature", "top_p"}, exclude_none=True)
-    rid = r.state.request_id
+    size = simulator.input_size(messages)
+    policy = None
+    policy_id = None
     async with r.app.state.engine.begin() as db:
         key = await authorize(r, db, "chat:write")
-        model = await one(
-            db,
-            f"""SELECT m.id,m.upstream_name,m.output_limit,m.context_limit,
-            m.json_attempt_timeout_ms,m.first_token_timeout_ms,p.id AS provider_id,p.envelope
-            {VISIBLE}
-            AND m.public_id=:target""",
-            **key,
-            target=body.model,
-        )
-        if not model:
-            raise HTTPException(404)
-        if (
-            cap > model["output_limit"]
-            or simulator.input_size(messages) + cap > model["context_limit"]
-        ):
-            raise HTTPException(422)
-        if not await r.app.state.probes.check(r.app.state.probes.redis):
-            raise HTTPException(503)
-        check_envelope(r, key["oid"], model["provider_id"], model["envelope"])
-        slots.enter_context(gateway.slot(model["provider_id"]))
-        override = model["first_token_timeout_ms" if body.stream else "json_attempt_timeout_ms"]
-        limit = timeout_ms(
-            override,
-            time.monotonic() - r.state.start,
-            gateway.total,
-            30000 if body.stream else 60000,
-        )
-        if limit <= 0:
-            raise HTTPException(504)
-        await run(
-            db,
-            """INSERT INTO provider_attempts
-            (id,org_id,project_id,key_id,model_id,output_cap,timeout_ms,outcome,streaming)
-            VALUES(:rid,:oid,:pid,:kid,:mid,:cap,:ms,'started',:stream)""",
-            **key,
-            rid=rid,
-            mid=model["id"],
-            cap=cap,
-            ms=limit,
-            stream=body.stream,
-        )
+        if body.model.startswith("route/"):
+            revision = await one(
+                db,
+                """SELECT id,policy FROM routing_policies
+                WHERE org_id=:oid AND project_id=:pid AND alias=:alias
+                ORDER BY revision DESC LIMIT 1""",
+                **key,
+                alias=body.model[6:],
+            )
+            if not revision:
+                raise HTTPException(404)
+            policy = Policy.model_validate(revision["policy"])
+            policy_id = revision["id"]
+            candidates = {c.project_model_id: c.model_dump() for c in policy.candidates}
+            rows = await db.execute(
+                text(SELECT_MODEL + " AND pm.id=ANY(CAST(:ids AS uuid[]))"),
+                key | {"ids": list(candidates)},
+            )
+            models = [dict(row) | candidates[row["grant_id"]] for row in rows.mappings()]
+        else:
+            exact = await one(
+                db, SELECT_MODEL + " AND m.public_id=:target", **key, target=body.model
+            )
+            models = [exact] if exact else []
+    if not models:
+        raise HTTPException(404)
+    compatible = [
+        m for m in models if cap <= m["output_limit"] and size + cap <= m["context_limit"]
+    ]
+    if not compatible:
+        raise HTTPException(422)
+    eligible = []
+    for m in compatible:
+        if await breaker.snapshot(r.app.state.cache, m):
+            # Synthetic relative input/output rates, never a monetary charge.
+            m["cost"] = (size + 2 * cap) * (1 if m["upstream_name"] == "compact" else 2)
+            eligible.append(m)
+    if policy:
+        eligible = ordered(policy.strategy, eligible)
     return Plan(
-        rid,
+        r.state.request_id,
         key,
         body.model,
         body.stream,
         bool(body.stream_options and body.stream_options.include_usage),
-        limit,
-        dict(model=model["upstream_name"], messages=messages, cap=cap, options=options),
+        eligible,
+        policy_id,
+        policy,
+        dict(messages=messages, cap=cap, options=options),
     )

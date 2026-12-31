@@ -270,7 +270,7 @@ async def project_catalog(r: Request, org_id: UUID, project_id: UUID) -> Row:
             r,
             db,
             f"grants:{org_id}:{project_id}:{uid}",
-            f"SELECT {MODEL} {GRANTED}",
+            f"SELECT {MODEL},pm.id AS project_model_id {GRANTED}",
             oid=org_id,
             pid=project_id,
         )
