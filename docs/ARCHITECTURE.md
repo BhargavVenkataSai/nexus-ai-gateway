@@ -1,6 +1,6 @@
 # Nexus AI Gateway architecture
 
-**Phase 5 boundary.** Caddy serves the account app at / and health at /status. It proxies /api/v1, /v1 and /health to FastAPI and replaces the client address header on management requests. The backend has no published port. PostgreSQL owns identities, tenant state, audits, refresh throttles, project keys, catalog grants and simulator attempts. Redis limits authentication, invitations and provider retries. It also coordinates breaker admission and caches recent successful first-output latency. Generation requires a successful Redis probe. Access refresh and key revocation use PostgreSQL independently.
+**Phase 6 boundary.** Caddy serves the account app at / and health at /status. It proxies /api/v1, /v1 and /health to FastAPI and replaces the client address header on management requests. The backend has no published port. PostgreSQL owns identities, tenant state, audits, refresh throttles, project keys, catalog grants and simulator attempts. Redis enforces authentication limits, invitation throttles, project quotas and retry allowances. It also coordinates breaker admission and caches recent successful first-output latency. Generation checks shared health, then enforces configured quota rules before dispatch. Access refresh and key revocation use PostgreSQL independently.
 
 GET /v1/models and POST /v1/chat/completions share visibility rules in [inference.py](../apps/backend/app/api/inference.py). [Gateway](../apps/backend/app/gateway.py) owns one HTTPX client per lifespan, bound to the in-memory simulator. Capacity is shared by JSON and SSE. Exact model IDs stay pinned. A project alias resolves to one immutable policy revision and up to three sequential simulator attempts. The model supplies the mode-specific timer. A separate absolute deadline starts at ingress.
 
@@ -26,7 +26,7 @@ Application teams use one project key to discover permitted models and submit te
 
 ## Deployment and trust boundaries
 
-One deployable Python application owns both management and inference. Each process has its own connection pools and concurrency caps. PostgreSQL and Redis coordinate replicas. Phase 1 declares recovery-worker behind a disabled Compose profile at zero scale. It has no access to credentials or networks. Phase 6 will implement the [recovery command and adjustment CLI](DATABASE_DESIGN.md) and enable one-minute scans for expired holds and pending settlements. No separate message broker is proposed.
+One deployable Python application owns both management and inference. Each process has its own connection pools and concurrency caps. PostgreSQL and Redis coordinate replicas. The [recovery worker](../apps/backend/app/usage/recover.py) runs in its own backend process on the private store network. Each minute it claims expired work in PostgreSQL and reconciles outstanding token targets with Redis. PostgreSQL owns spend and revision history. Redis owns ephemeral quota admission.
 
 ```mermaid
 flowchart LR
@@ -130,6 +130,14 @@ sequenceDiagram
 - **Redis outages** return 503 for login, other Redis-throttled identity actions and metered calls. Use independent PostgreSQL readiness at `/health/ready/access` for refresh, logout, personal session discovery and authorized session, key, invitation and membership revocation. Route these operations independently of general readiness and Redis middleware. A valid refresh cookie can rotate after the ten-minute access JWT expires. Require Origin and CSRF checks, PostgreSQL throttling, locked rotation and reuse detection. Management requests still require a current bearer and fresh permission checks.
 - **PostgreSQL outages** stop new dispatches, refresh, session discovery and durable revocation. Recovery reconciles uncertain charges and late reports. Never hold SQL transactions across provider I/O.
 - **Caching** starts with bounded health and latency windows. No completion, prompt, credential or permission caching. Future catalog caches must be tenant and configuration version scoped, invalidated on mutation and bounded by TTL. Sampling and provider drift make replay semantics unreliable.
+
+## Metered simulator dispatch
+
+[Admission](../apps/backend/app/api/inference.py) checks key restrictions and selects a synthetic price for ordering. [Dispatch](../apps/backend/app/gateway.py) validates the chosen model again. [Reservation](../apps/backend/app/usage/ledger.py) pins the effective price and month and acquires two holds. [Atomic admission](../apps/backend/app/usage/quotas.py) uses one tenant hash slot and one attempt receipt. A committed intent precedes I/O. No SQL connection stays checked out during the simulator response.
+
+A rejected quota closes unsent work at zero. A terminal simulator report releases both holds and posts actual usage. Without evidence the conservative hold remains pending until the lease elapses. The reconciliation path commits PostgreSQL first and then attempts Redis. If the reply to Redis is lost, the absolute target can be sent again. A higher revision arriving first makes an older delivery harmless. Redis loss can reset quota state. Replaced or expired generations receive no transfer. A hard monthly limit still uses PostgreSQL after cache recovery.
+
+The bounded scanner runs every minute. It can skip another worker's locked request. Configurable quota policies and collection of synthetic prices are active. Live traffic, dashboards, payouts, customer invoicing and crash-proof process telemetry are outside this milestone.
 
 ## Quality targets and boundaries
 

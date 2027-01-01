@@ -89,6 +89,21 @@ async def test_protected_actions(client: AsyncClient, role: str) -> None:
         "candidates": [{"project_model_id": str(uuid4()), "tier": 0, "rank": 1}],
     }
     await check("gateway", "POST", project + "/routes", 404 if manager else 403, route)
+    for prefix in (org, project):
+        await check("usage", "GET", prefix + "/budget", 200)
+        await check(
+            "usage", "PUT", prefix + "/budget", 200 if manager else 403, {"monthly_usd": None}
+        )
+        await check("usage", "GET", prefix + "/limits", 200 if manager else 403)
+        await check("usage", "PUT", prefix + "/limits", 200 if manager else 403, {"rules": []})
+    await check(
+        "usage",
+        "POST",
+        model + "/prices",
+        201 if manager else 403,
+        {"source": "simulator", "input_rate": "1", "output_rate": "2"},
+    )
+    await check("usage", "GET", org + "/requests/" + str(uuid4()), 404)
     writes: list[tuple[str, str, int, object]] = [
         ("GET", providers, 200, None),
         ("POST", providers, 201, provider | {"label": "Second", "slug": "second"}),

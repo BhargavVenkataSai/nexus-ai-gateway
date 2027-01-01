@@ -19,7 +19,7 @@ from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import routing
-from app.api import accounts, catalog, inference, keys, tenants
+from app.api import accounts, catalog, inference, keys, metering, tenants
 from app.api.health import Probes, router
 from app.auth.security import Security, Unauthorized, security
 from app.core.settings import Settings
@@ -93,7 +93,8 @@ def failure(r: Request, status: int, headers: dict[str, str] | None = None) -> J
         502: "provider_failure",
         504: "attempt_timeout",
     }
-    code = codes.get(status, "request_failed")
+    code = getattr(r.state, "denial_code", None) if status == 403 else None
+    code = code or codes.get(status, "request_failed")
     return JSONResponse(
         {
             "error": {
@@ -117,6 +118,8 @@ async def validation(r: Request, error: RequestValidationError) -> Response:
 async def rejected(r: Request, error: HTTPException) -> Response:
     if isinstance(error, Unauthorized):
         r.state.auth_reason = error.reason
+    if error.status_code == 403 and error.detail == "budget_exceeded":
+        r.state.denial_code = "budget_exceeded"
     return failure(r, error.status_code, dict(error.headers or {}))
 
 
@@ -235,4 +238,5 @@ app.include_router(tenants.router)
 app.include_router(catalog.router)
 app.include_router(keys.router)
 app.include_router(routing.router)
+app.include_router(metering.router)
 app.include_router(inference.router)

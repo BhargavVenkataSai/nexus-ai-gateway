@@ -2,7 +2,7 @@
 
 [![Foundation checks](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml/badge.svg)](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml)
 
-Phase 5 supports JSON and streaming chat with exact models and versioned project routes. Both official OpenAI SDKs connect to the local simulator over HTTPS. Routing uses synthetic cost and measured simulator latency.
+Phase 6 supports JSON and streaming chat with exact models and versioned project routes. Both official OpenAI SDKs connect to the local simulator over HTTPS. Routing uses synthetic cost and measured simulator latency.
 
 ## Run locally
 
@@ -68,7 +68,15 @@ Run `python scripts/init_env.py` before upgrading an existing setup. It appends 
 
 For an automated walkthrough, the verification command below provisions disposable accounts and a scoped key, invokes both official SDKs over local HTTPS and checks a real stream disconnect and revokes the key while Redis is down. The suite includes a real-time stream lasting just over a minute.
 
-## Verify Phase 5
+## Simulator accounting demo
+
+Run the [isolated verifier](scripts/verify.py) from a clean checkout. It generates disposable credentials, builds the locked images and exercises [the API demo](apps/backend/tests/test_demo.py). The test registers an owner, creates a project and issues a scoped key, discovers two simulator configurations, enables their models and publishes a two-tier route. A test-only transport returns 503 on the first call. The second succeeds. The rehearsal checks both attempt rows, the logical request, settlement, rate denial and a hard cap. Use the [walkthrough](docs/ENGINEERING_GUIDE.md#simulator-accounting-walkthrough) to repeat individual calls. All rates, token counts and USD figures are synthetic.
+
+### Read a simulator receipt
+
+Use your management token for the organization request endpoint, and the project key for chat. Under `/api/v1/organizations/{org_id}`, read `requests/{request_id}`, `budget` and `projects/{project_id}/budget`. Compare the attempt ordinals and signed costs with the two spent figures. Both balances track the same spend. Each price revision is in synthetic USD per million input and output units.
+
+## Verify Phase 6
 
 The browser harness uses installed Google Chrome, Node 26.15.1 on PATH and the locked frontend packages. Run `npm ci --engine-strict` in `apps/frontend` first on a clean checkout. Return to the repository root.
 
@@ -78,7 +86,7 @@ python scripts/verify.py
 
 The local command and CI use the same isolated project with random credentials and an ephemeral port. The command builds from locked dependencies, runs lint, typing, tests and HTTPS checks, rehearses migration downgrade and upgrade, stops and restores both stores in turn and removes its temporary stack and volumes. It does not stop the development services.
 
-The `recovery-worker` service is a disabled Phase 1 declaration. Compose omits it by default, the recovery profile sets its scale to zero and its command refuses to run. It has no credentials or network access. Recovery logic remains scheduled for Phase 6.
+Compose starts one `recovery-worker`. It checks PostgreSQL for expired holds and outstanding token updates every 60 seconds. Its health probe fails after three missed cycles. For a single pass in a running local stack, use `docker compose exec -T recovery-worker python -m app.usage.recover --once`. See [recovery and adjustments](docs/DATABASE_DESIGN.md#recovery-and-manual-reconciliation).
 
 ### Audit the source and history
 

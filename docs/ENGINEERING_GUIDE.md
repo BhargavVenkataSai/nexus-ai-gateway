@@ -1,5 +1,17 @@
 # Engineering guide
 
+Run `alembic heads` in the backend environment. Expect only `0006_metering (head)`, following `0005_decisions`. The verifier upgrades a populated database through both revisions. A pre-rebase development database already stamped with the old 0006 revision has a different schema. Use a fresh isolated database for this branch and retain existing volumes until their data is backed up and migrated.
+
+Trace a budget rejection through [admission](../apps/backend/app/gateway.py) and [request detail](../apps/backend/app/api/metering.py). A failed budget transaction rolls back. A definitive quota denial releases both committed holds without a Redis refund or provider dispatch. A successful admission inserts the provider row and records intent in one transaction. The request result stays separate from accounting corrections.
+
+## Simulator accounting walkthrough
+
+1. Run `python scripts/verify.py` from the root with Docker, the pinned Node version and Chrome available. The [test fixture](../apps/backend/tests/test_demo.py) uses the local registration mailbox, a fresh organization, project and key, then grants two configured simulators. Only the test fixture can force the initial 503.
+2. For a manual exercise use the [catalog and keys](API_SPECIFICATION.md#simulator-setup) and [route example](API_SPECIFICATION.md#project-routes). Choose one retry-free candidate per tier. Publish simulator prices of 1 input and 2 output USD per million. Set the project request bucket to capacity 1 and the token bucket to 100. Set refill to 1 per minute for both.
+3. Send a chat with one user message of eight ASCII bytes and an output cap of 2. The adapter adds four input units. A successful response costs (12 + 2 times 2) / 1000000, or USD 0.000016. Inspect `GET O/requests/{id}` using the management bearer. A confirmed pre-content simulator 503 gets zero usage. Fallback spends only the second attempt's USD 0.000016. The two attempts consume one project RPM and two independent token reservations.
+4. Check both monthly budget endpoints. Each shows spent USD 0.000016 and held zero. A second request before refill returns 429. Set the project hard cap to the current spend. The next admission returns 403 before simulator I/O. Restore the previous configuration after a manual exercise.
+5. To rehearse a restart, follow [the lease tests](../apps/backend/tests/test_metering.py). They interrupt real database transactions at durable boundaries and expire only the fixture leases. Use [the worker](../apps/backend/app/usage/recover.py) to compare unsent and uncertain work. PostgreSQL events remain authoritative if Redis is down. A lost Redis receipt requires review.
+
 ## Trace a simulator route
 
 Start at [publication and ordering](../apps/backend/app/routing.py). Follow a project grant through [admission](../apps/backend/app/api/inference.py), [shared health](../apps/backend/app/breaker.py) and [dispatch](../apps/backend/app/gateway.py). A tier sorts before every score. Priority uses rank. Cost multiplies the input estimate plus twice the output cap by one for compact and two for text. Latency tries unsampled candidates first within their tier, then uses the successful first-output moving average. Redis puts recent failures last for 30 seconds. A success clears the penalty. Availability prefers closed circuits to probes. Weighted order draws an exponential sample per candidate with its weight as rate. The permutation has no duplicates. Stable IDs break rank ties.

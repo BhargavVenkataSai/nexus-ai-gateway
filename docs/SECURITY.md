@@ -1,5 +1,7 @@
 # Security design and threat model
 
+Phase 6 accepts simulator grant IDs and bounded numeric controls. Controls never carry dispatch timestamps, recovery leases, refund quantities, prices from a chat body or credentials. Redis keys contain scoped UUIDs and policy generations. The request detail excludes prompts, replies, evidence text and raw secrets. An explicitly authorized database operator supplies an org-scoped evidence reference to the adjustment CLI. The ordinary runtime identity cannot grant itself that role. Only the isolated verifier provisions a temporary test operator. The worker mounts the backend runtime image and receives store access without application signing or provider encryption keys.
+
 Phase 5 restricts policy publication to project managers and validates each grant within its organization and project. The gateway applies project and key filters when resolving an alias and checks revocation and enabled state before every send. Route bodies accept only simulator grant IDs, selection settings and bounded timers. Redis health keys contain organization, provider configuration and model UUIDs. Redis admission failures return 503. A client can see a public model ID, attempt count and fallback flag. It receives no upstream error body, circuit lease, envelope or key digest.
 
 Phase 4 extends identity and tenancy with scoped project authentication and simulator-only inference. No full security assessment has been performed. Treat clients, browser input, provider output and forwarded headers as untrusted.

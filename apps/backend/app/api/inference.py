@@ -16,6 +16,7 @@ from app.decisions import Decision
 from app.gateway import Dispatch, Plan
 from app.providers import simulator
 from app.routing import Policy, ordered
+from app.usage import ledger
 
 router = APIRouter(prefix="/v1")
 type Cap = Annotated[int, Field(strict=True, gt=0, le=2048)]
@@ -154,11 +155,10 @@ async def chat(r: Request, body: Chat) -> Response:
     return Dispatch(r, lambda: admit(r, body), lambda mid: refresh(r, mid))
 
 
-SELECT_MODEL = (
-    """SELECT m.id,m.public_id,m.upstream_name,m.output_limit,m.context_limit,
+SELECT_MODEL = """SELECT m.id,m.public_id,m.upstream_name,m.output_limit,m.context_limit,
     m.json_attempt_timeout_ms,m.first_token_timeout_ms,p.id AS provider_id,p.envelope,
-    m.org_id,pm.id AS grant_id """
-    + VISIBLE
+    m.org_id,pm.id AS grant_id,price.input_rate,price.output_rate """ + VISIBLE.replace(
+    " JOIN project_models", ledger.PRICE + " JOIN project_models"
 )
 
 
@@ -221,8 +221,7 @@ async def admit(r: Request, body: Chat) -> Plan:
     eligible = []
     for m in compatible:
         if await breaker.snapshot(r.app.state.cache, m):
-            # Synthetic relative input/output rates, never a monetary charge.
-            m["cost"] = (size + 2 * cap) * (1 if m["upstream_name"] == "compact" else 2)
+            m["cost"] = ledger.cost(m, size, cap, True)
             eligible.append(m)
             decision.remaining.add(m["grant_id"])
         else:

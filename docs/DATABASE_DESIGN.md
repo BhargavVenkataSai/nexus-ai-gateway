@@ -1,5 +1,11 @@
 # PostgreSQL design
 
+[0006_metering](../apps/backend/migrations/versions/0006_metering.py) follows `0005_decisions` and adds synthetic model_prices, scoped rate_limit_policies, budgets, budget_periods, metered_attempts, budget_reservations, usage_events, token_settlements and adjustment_grants. Pre-upgrade requests remain readable with null metering fields. Upgrade seeds prices and uncapped tracking budgets. It assigns no retroactive spend to earlier requests. Back up the database before upgrading. The down migration refuses to discard accounting history.
+
+The composite attempt identity ties the request, organization, model and price together. Every new dispatch has one attempt ID, two budget reservations, one usage history and one token target. Both periods record the same economic charge. Adding organization and project balances together double counts it. Corrections lock the request and attempt before the parent and child budgets and post to the original period. Each event records signed differences, a revision, an idempotency key and evidence metadata. The [actual posting code](../apps/backend/app/usage/ledger.py) is shared by responses, the worker and the CLI.
+
+The metering reservation exists before quota admission. Its generated dispatch_id references a matching provider attempt only after intent. A denied debit closes the reservations with zero spend and no provider attempt. The original request retains its denial reason.
+
 Revision [0005_decisions](../apps/backend/migrations/versions/0005_decisions.py) adds selection_reason, failure_category and nullable upstream_status to provider_attempts. Legacy rows retain all original fields. The latest ordinal supplies a historical outcome, with unfinished work marked unknown. The migration labels historical decisions legacy and leaves unobserved upstream status null.
 
 gateway_requests adds final_status, final_reason and skipped_candidates. The latter is a JSON array of project grant IDs and controlled reasons. The application can update only these three new request columns and the permitted attempt result fields. An authenticated rejection can have zero attempts. Unauthenticated calls have no trusted tenant and remain in request logs. Downgrading this revision drops the new diagnostics.
@@ -105,15 +111,25 @@ Index requests on (org_id, started_at DESC, id DESC), also by project, key and s
 
 ## Recovery and manual reconciliation
 
-Phase 1 declares a disabled recovery-worker with zero replicas and a guard against accidental execution. Phase 6 will supply the backend command, credentials, network, restart on failure, a one-minute interval, a last-success timestamp and a health failure after three missed scans. The proposed Compose worker runs `python -m app.usage.recover --interval-seconds 60`. An external scheduler may instead invoke `python -m app.usage.recover --once` each minute. Use one scheduling mode. Process bounded batches, lock candidate requests with SKIP LOCKED before attempts, recheck eligibility and commit before Redis calls. Retry pending token work after a restart. Monitor last successful scan, backlog age, failures and expired leases.
+Compose starts the backend image as `python -m app.usage.recover --interval-seconds 60`. It has the runtime database and Redis credentials on the private network. A heartbeat older than 180 seconds fails health. The `--once` command runs a bounded scan. Workers claim the parent with SKIP LOCKED and recheck the attempt under lock. SQL commits precede Redis delivery. A missing token receipt sets needs_review. Operators can inspect backlog age from token_settlements.updated_at and expired leases from metered_attempts. The scan logs counts and exception classes.
 
-For a verified correction, a privileged operator runs the planned CLI from the backend environment. This synthetic example proposes absolute totals.
+For a verified correction, a privileged operator runs the offline CLI from the backend environment. This synthetic example proposes absolute totals.
 
 ```text
 python -m app.usage.adjust --org ORG_ID --attempt ATTEMPT_ID --expected-revision 1 --event-id review-42 --input-tokens 12 --output-tokens 2 --reason provider_report --evidence-ref case-42 --dry-run
 ```
 
 Replace `--dry-run` with `--apply` to commit. Require exactly one mode. Derive operator identity and authorized scope from the authenticated execution environment. Validate org ownership, evidence, revision and nonnegative counts. Show the computed delta and period before approval. Applying runs the same posting transaction, including the unique event check before revision validation. Audit actor, reason, evidence reference, event ID, old and new totals and period. Never accept a direct balance edit.
+
+### Operator authentication
+
+The [CLI](../apps/backend/app/usage/adjust.py) reads the PostgreSQL login from session_user. A DBA provisions a distinct reconciliation account, scopes it by organization through adjustment_grants and grants only the statement permissions shown in the [disposable operator check](../scripts/verify.py). The runtime and migration logins cannot perform manual postings. Keep operator credentials outside application containers and use a trusted console. Pass opaque reason, event and evidence IDs up to 64 characters. Inputs are absolute nonnegative counts limited to the reserved input and output maximum. Use ASCII letters, digits, hyphens and underscores in references. The preview shows the month, prior totals and signed differences. Approval posts only if the expected revision still matches. Identical replay returns the prior event. A stale revision or conflicting event ID returns 409. A manual resolution takes precedence over later automatic reports.
+
+### Lease and receipt inspection
+
+Use `docker compose ps recovery-worker` to check process health. The bounded scan claims at most 50 expired attempts and reads at most 50 unapplied token revisions per pass. A missed delivery leaves desired greater than applied. Inspect `token_settlements.needs_review` when admission evidence was lost. A manual adjustment can correct money even if rate history has expired. A token review does not reopen a hold.
+
+A month boundary creates a fresh pair of tracking rows. To reproduce a correction, stop the operator after preview, update the model price, then apply the same totals against the original revision. Read the original period on the attempt. A dated reservation selects the old price ID even when the model has since been repriced. The worker's query selects the oldest expired lease under the request lock, rechecks eligibility and commits before attempting token delivery.
 
 ## Lifecycle and recovery
 

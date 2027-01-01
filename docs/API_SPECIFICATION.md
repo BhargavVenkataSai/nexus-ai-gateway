@@ -1,6 +1,6 @@
 # HTTP contract
 
-Phase 5 implements simulator-only routing alongside identity, project keys, catalog management, model listing and JSON or SSE chat. The management API prefix is `/api/v1`. The OpenAI-compatible prefix is `/v1`.
+Phase 6 implements simulator-only routing alongside identity, project keys, catalog management, model listing and JSON or SSE chat. [Metering](../apps/backend/app/api/metering.py) exposes scoped controls and ordered charge evidence. The management API prefix is `/api/v1`. The OpenAI-compatible prefix is `/v1`.
 
 ## Conventions
 
@@ -60,7 +60,7 @@ Switch to the project bearer for GET `/v1/models` and POST `/v1/chat/completions
 
 The simulator returns `Simulated reply` with finish reason `length`, synthetic usage and `gateway.output_cap=2`. Its input estimate uses UTF-8 bytes plus four per turn. The context limit is 8192 and the output limit is 2048. Omit both caps for 512. Supplying both, nulls, unsupported fields or an invalid turn order returns 422. Exact names dispatch once. An explicit route may retry or switch candidates before the response starts. Use `stream:true` for [server-sent events](#streaming-and-failures). The simulator emits one word per delta. An optional `stream_options` object accepts only a strict boolean `include_usage`. Set it to true for a final summary with synthetic usage and gateway metadata. JSON requests reject that object. Timeouts and limits cannot be set by chat callers.
 
-Each process permits eight active dispatches with at most four per provider configuration across JSON and SSE. Saturation returns 503 with `Retry-After: 1` and `x-should-retry: false` before an attempt is created. A malformed provider response returns 502 before commitment. After commitment an interruption ends with a safe error event when writable, without `[DONE]`. Budget enforcement is planned for Phase 6.
+Each process permits eight active dispatches with at most four per provider configuration across JSON and SSE. Saturation returns 503 with `Retry-After: 1` and `x-should-retry: false` before an attempt is created. A malformed provider response returns 502 before commitment. After commitment an interruption ends with a safe error event when writable, without `[DONE]`.
 
 ### Project routes
 
@@ -68,16 +68,26 @@ Read `project_model_id` from `GET P/models` for each enabled grant. Owners and a
 
 Use 1 to 16 distinct project model IDs, integer tiers and ranks from 0 to 10000 and weights from 1 to 10000. Unknown or out-of-project grants return 404. A route with no visible candidates is hidden. Disabled grants and model restrictions apply again to each dispatch. JSON and SSE summaries expose `gateway.attempts` and `gateway.fallback`. Fallback means the dispatched model changed. The maximum is three attempts including at most one retry per candidate. Exact names dispatch once. A committed stream cannot switch candidates.
 
+### Simulator accounting
+
+O and P stand for the organization and project paths defined above. Amounts are synthetic USD. Send decimals as strings to preserve precision. Authorization is rechecked on each write. The server scopes all references and logs changed field names.
+
+| Method and path | Input and effect |
+| --- | --- |
+| POST O/models/{id}/prices | Manage permission. Append a simulator rate revision with `source` set to `simulator`, `input_rate` and `output_rate` per million. Return 201 with a price UUID and effective time. The text simulator starts at 1 and 2 per million. Compact starts at 0.5 and 1. |
+| GET or PUT O/limits, GET or PUT P/limits | Manage permission. PUT upserts `rules`. Use scope organization, provider or model at O and project or key at P. Each rule has a target UUID, a dimension of rpm or tpm and integer capacity and per_minute between 1 and 10000000. A changed rule has a new generation. |
+| GET or PUT O/budget, GET or PUT P/budget | Readers see the current UTC month, spent, held and warning state. Managers set monthly_usd to a nonnegative decimal or null, mode to hard or soft and warning_fraction between zero exclusive and one inclusive. Defaults are uncapped, hard and 0.8. |
+| GET O/requests/{request_id} | Readers get the simulated request, effective cost, pending flag, policy ID and ordered attempts. Request history includes final_status, final_reason and skipped_candidates. Attempts include selection_reason, failure_category, upstream_status, model and price IDs, period, outcome, hold and delivery evidence. A rejection before dispatch returns an empty attempts list and zero cost. Unknown and foreign IDs return 404. |
+
+A hard denial uses HTTP 403 and `budget_exceeded`. A request larger than a bucket returns 422. Temporary exhaustion returns 429 with whole-second Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining and X-RateLimit-Reset for the slowest bucket. Redis errors fail closed with 503. The gateway suppresses SDK retries on these errors. The JSON reply and opt-in stream summary report estimated_cost_usd and pending. Usage counters describe the selected attempt. Read the request detail again after a pending settlement.
+
 ### Planned gateway management
 
 | Method and path | Input and result |
 | --- | --- |
-| POST O/models/{id}/prices | Append effective price with source and rates per million. Breaker settings and key RPM are also future work. |
-| GET or PUT O/limits, GET or PUT P/limits | Read or set capacity and refill by scope and dimension. Validate target belongs to scope. Key-specific limits also editable through key settings. |
-| GET or PUT O/budget, GET or PUT P/budget | Set monthly USD cap or null, hard or soft mode and warning fraction. Return month, spent, held and warning state. |
 | POST P/playground/completions | Same schema and controls as chat, authenticated by membership. Use project plus user quotas. Comparison sends two separately billed requests with individual cancellation. |
 | GET O/analytics | Filter by time, project, key, model or provider. Return totals, percentiles, histogram, time buckets and breakdowns. |
-| GET O/requests, GET O/requests/{id} | Filter by request ID, time, project, status, model, provider, category and key ID. Detail includes ordered attempts, routing reasons, timing, usage source and cost. |
+| GET O/requests | Filter by request ID, time, project, status, model, provider, category and key ID. Detail includes ordered attempts, routing reasons, timing, usage source and cost. |
 | GET O/health | Scoped provider and model health, circuit state, recent failures and service readiness. |
 
 ### Browser and outage behavior

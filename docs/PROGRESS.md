@@ -1,8 +1,36 @@
 # Progress and evidence
 
-## Phase 5 fixes · Pending approval
+## Phase 6 - Shared limits and simulator accounting
 
-Phase 5 is already on main at `24ffe9b` following a fast-forward on December 31, 2026 at 19:55:25 IST. The current review gate is open. Only `phase-5-fixes` contains these fixes. Keep the branch unmerged and further phases on hold.
+**Pending review on `phase-6`.** Phase 5 fixes passed [final hosted checks](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/53253065079) before the approved fast-forward to `d2a80c1` on main. All responses, prices and reports in this section use the local simulator. No paid dispatches.
+
+### Evidence for reviewers
+
+| Test | Observed behavior |
+| --- | --- |
+| [test_atomic_admission and test_token_receipt](../apps/backend/tests/test_metering.py) | Two rules admitted 10 of 50 simultaneous calls. The shared token balance retained 50 units. One more call fit at 1000 ms. A 100 token precharge corrected to 35 returned 65 once, a newer 120-token report created debt of 20, and a stale revision had no effect. Refill clamped the refund at capacity. Lost receipts and replaced generations received zero extra credit. |
+| [test_caps_and_limits](../apps/backend/tests/test_metering.py) | The hard cap returned 403 and the parent held zero. A soft cap allowed an excess and warned. An oversized debit returned 422, the next valid call succeeded and its repeat returned 429 with wait headers and client retries suppressed. The scoped detail showed three unused tokens credited and revision 1 applied. |
+| [test_concurrent_holds](../apps/backend/tests/test_metering.py) | One request held USD 0.007 under a USD 0.010 cap. The second received 403. The first settled at USD 0.004 with USD 0 held. Both scenarios passed, one shared project and two sibling projects drawing on a common parent. |
+| [test_crash_recovery](../apps/backend/tests/test_metering.py) | Simulated failures after reservation, dispatch intent and PostgreSQL posting. Two simultaneous worker scans plus a replay posted one base per attempt. Unsent cost was zero. Unknown dispatch reserved seven output tokens and posted an estimate. A reported dispatch retained four output tokens. When a Redis acknowledgment was lost, recovery acknowledged revision 1 without another refund. |
+| [Late usage](../apps/backend/app/usage/ledger.py) | Repriced the model and advanced the accounting month before delivering duplicate usage. The signed adjustment left USD 0.000016 in both original December 2023 periods with zero current spend. The recovered attempt retained its cancellation outcome. A conflicting report set the review flag and a stale manual revision returned 409. |
+| [Two-provider API rehearsal](../apps/backend/tests/test_demo.py) | The synthetic 503 preceded content. The fallback succeeded. SQL showed one request, two attempts and USD 0.000016 for 12 input and two output units. The API exposed zero remaining holds and refund evidence. The RPM rejection and hard budget denial produced 429 then 403, with two simulator sends overall. |
+| [Operator proof](../scripts/verify.py) | The runtime login and a reviewer targeting another organization were denied. Preview left the revision count at one. Applying twice recorded one reviewed delta with identity, reason and evidence. A separate stale submission returned 409. |
+
+### Verification
+
+Run `python scripts/verify.py` on an isolated Compose project. [Migration 0006](../apps/backend/migrations/versions/0006_metering.py) and [worker](../apps/backend/app/usage/recover.py) use the same image as the API. The test stack rehearses downgrade, populated upgrade, readiness, two concurrent scans and explicit replay. The host subset excludes integration tests. [Management authorization](../apps/backend/tests/test_authorization.py) covers all 46 protected actions for six caller classes.
+
+In the isolated local stack the backend reported **91 passed in 127.29s** and the frontend reported **8 passed**. Host pytest passed 47 with 44 integration cases deselected. Formatting, lint, strict typing and script checks passed. Both official SDKs verified JSON, SSE and usage options over localhost. The browser rehearsal passed registration, verification, sign-in, tenant and project selection, reload, sign-out, reset and revocation. The isolated runtime printed `Recovery scan completed: 0 expired holds resolved` after the race fixtures had closed their holds. The simulator rehearsals used test-only exceptions at durable boundaries, lease expiry and fresh scans. They did not kill a host machine.
+
+The [shared verifier](../scripts/verify.py) ended with `Phase 6 verification passed`. A populated migration rehearsal preserved both historical attempts. The stack registered a healthy recovery worker. Both SDKs counted one POST each on 503 despite two retries being enabled. After the local HTTPS disconnect test SQL recorded 13 successful attempts, one cancelled and zero started for the scoped SDK key. Integration output included `Redis outage passed` and `PostgreSQL outage passed`. The verifier disposed of its own containers, networks and volumes. The [Phase 6 workflow](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml?query=branch%3Aphase-6) lists the exact hosted revision and results.
+
+Two startup checks failed while the worker ran its scans. The readiness check now reads the heartbeat directly and allows startup grace. An early database integration pass uncovered PostgreSQL parameter inference on a repeated integer precharge used for both int and bigint columns. Explicit casts fixed the ambiguity. The passing API and restart tests exercise both types.
+
+The Phase 6 acceptance gate remains open. The demo tag is reserved for the reviewed commit.
+
+## Phase 5 fixes · Approved and merged
+
+Phase 5 fixes were approved and merged at `d2a80c1`.
 
 The [decision migration](../apps/backend/migrations/versions/0005_decisions.py) follows 0005_routing. [Request finalization](../apps/backend/app/decisions.py) records the end result independently from [attempts](../apps/backend/app/gateway.py). [Admission](../apps/backend/app/api/inference.py) records skipped grant IDs with safe reasons. A valid key can produce a rejected request with zero attempts. Invalid credentials have no trusted tenant and produce only a safe HTTP log. Historical rows use legacy markers. Missing upstream codes stay null. A crash or database failure may leave incomplete diagnostics.
 
@@ -22,9 +50,9 @@ The [decision migration](../apps/backend/migrations/versions/0005_decisions.py) 
 - `git diff --check origin/main HEAD` and `python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe` passed. The tracked source and history scans found no leaks.
 - [Implementation CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/53252630650) passed on [3337af1](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/3337af1e103466aa7439dde3c36dd0d3e0d58691) with `83 passed in 89.14s`, eight frontend tests, locked builds, browser, SDK, migration and Redis and PostgreSQL outage checks. The [branch workflow](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml?query=branch%3Aphase-5-fixes) records the final documentation revision.
 
-## Original Phase 5 - Simulator routing and recovery probes
+## Phase 5 - Simulator routing and recovery probes
 
-**Original implementation on main. Approval pending.** [Phase 4 CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52957462378) passed before the fast-forward to `539df48` on main. The first Phase 5 commit is [the migration](../apps/backend/migrations/versions/0005_routing.py). The [simulator implementation](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/5f34c8f052063827df5ce571ea37b53411a28cf5) adds project policies and per-attempt admission. All model traffic used the local simulator.
+**Approved and merged.** [Phase 4 CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52957462378) passed before the fast-forward to `539df48` on main. The first Phase 5 commit is [the migration](../apps/backend/migrations/versions/0005_routing.py). The [simulator implementation](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/5f34c8f052063827df5ce571ea37b53411a28cf5) adds project policies and per-attempt admission. All model traffic used the local simulator.
 
 ### Evidence for review
 

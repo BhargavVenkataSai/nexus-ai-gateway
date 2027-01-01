@@ -64,27 +64,24 @@ def main() -> None:
     try:
         compose("config", "--quiet")
         default = compose("config", "--services", capture=True).splitlines()
-        assert "recovery-worker" not in default
-        config = json.loads(
-            compose("--profile", "recovery", "config", "--format", "json", capture=True)
-        )
-        worker = config["services"]["recovery-worker"]
-        assert worker["profiles"] == ["recovery"] and worker["scale"] == 0
+        assert "recovery-worker" in default
         compose(
             "build",
             "backend-checks",
+            "recovery-worker",
             "frontend-checks",
             "backend",
             "frontend",
             "migrate",
         )
-        compose("up", "-d", "--wait", "--wait-timeout", "120")
+        try:
+            compose("up", "-d", "--wait", "--wait-timeout", "180")
+        except subprocess.CalledProcessError:
+            compose("logs", "--tail", "15", "recovery-worker")
+            raise
         active = compose("ps", "--all", "--services", capture=True).splitlines()
-        assert "recovery-worker" not in active
-        print(
-            "Recovery worker: profile=recovery, scale=0, default=absent, containers=0",
-            flush=True,
-        )
+        assert "recovery-worker" in active
+        print("Recovery worker: enabled, healthy, 60-second cycle", flush=True)
         pin = (ROOT / ".node-version").read_text().strip()
         node = compose(
             "run",
@@ -165,6 +162,7 @@ def main() -> None:
         run("backend-checks", "ruff", "format", "--check", ".")
         run("backend-checks", "ruff", "check", ".")
         run("backend-checks", "mypy")
+        compose("stop", "recovery-worker")
         run("migrate", "alembic", "downgrade", "base")
         expect(503, 503)
         run("migrate", "alembic", "upgrade", "0004_transport")
@@ -210,8 +208,24 @@ def main() -> None:
                       (o,p,k,m,64,210,'cancelled',true,13,NULL,NULL);
         END $$""")
         sql("CREATE TABLE legacy_snapshot AS SELECT * FROM provider_attempts")
+        run("migrate", "alembic", "upgrade", "0005_decisions")
+        sql("""INSERT INTO gateway_requests(id,org_id,project_id,key_id,streaming,
+            final_status,final_reason)
+            SELECT gen_random_uuid(),org_id,project_id,key_id,false,'rejected','capacity'
+            FROM legacy_snapshot LIMIT 1""")
+        sql("CREATE TABLE request_snapshot AS SELECT * FROM gateway_requests")
         run("migrate", "alembic", "upgrade", "head")
         expect(200, 200)
+        assert (
+            sql("""SELECT count(*) FROM gateway_requests r JOIN request_snapshot s
+            ON to_jsonb(r)=to_jsonb(s)""")
+            == "3"
+        )
+        assert sql("SELECT count(*) FROM metered_attempts") == "0"
+        sql("DROP TABLE request_snapshot")
+        print(
+            "0006_metering preserved all three requests including a zero-attempt rejection"
+        )
         preserved = sql("""SELECT count(*) FROM provider_attempts a
             JOIN legacy_snapshot old ON (to_jsonb(a)-'ordinal'-'request_id'-'selection_reason'
                 -'failure_category'-'upstream_status')=to_jsonb(old)
@@ -226,6 +240,147 @@ def main() -> None:
         )
         sql("DROP TABLE legacy_snapshot")
         run("backend-checks", "pytest", "-v", "-s")
+        # A synthetic operator exists only inside this disposable database. Supply
+        # credentials via environment and stdin, never arguments or captured logs.
+        target = sql("""SELECT m.org_id::text||'|'||m.attempt_id::text FROM metered_attempts m
+            JOIN usage_events e USING(attempt_id) JOIN provider_attempts a ON m.attempt_id=a.id
+            WHERE e.source='reported' AND a.outcome='success' AND e.revision=1
+            AND a.input_tokens>=12 AND a.output_tokens>=2
+            AND (SELECT count(*) FROM usage_events WHERE attempt_id=a.id)=1
+            ORDER BY m.attempt_id LIMIT 1""")
+        team, attempt = target.split("|")
+        reviewer = "demo_reviewer"
+        credential = secrets.token_hex(32)
+        provision = f"""CREATE ROLE {reviewer} LOGIN PASSWORD '{credential}';
+            GRANT SELECT ON adjustment_grants,metered_attempts,model_prices,gateway_requests,
+                provider_attempts,budgets,budget_periods,budget_reservations,usage_events,
+                token_settlements TO {reviewer};
+            GRANT UPDATE(id) ON gateway_requests TO {reviewer};
+            GRANT UPDATE(outcome,duration_ms,input_tokens,output_tokens)
+                ON provider_attempts TO {reviewer};
+            GRANT UPDATE(review) ON metered_attempts TO {reviewer};
+            GRANT UPDATE(id) ON budgets TO {reviewer};
+            GRANT UPDATE(spent,held,warned) ON budget_periods TO {reviewer};
+            GRANT UPDATE(revision,desired,updated_at,applied) ON token_settlements TO {reviewer};
+            GRANT INSERT ON usage_events TO {reviewer};
+            INSERT INTO adjustment_grants VALUES('{team}','{reviewer}');"""
+        subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                project,
+                "-f",
+                "docker-compose.yml",
+                "exec",
+                "-T",
+                "postgres",
+                "psql",
+                "-U",
+                "nexus_migrate",
+                "-d",
+                "nexus",
+                "-v",
+                "ON_ERROR_STOP=1",
+            ],
+            cwd=ROOT,
+            env=env,
+            input=provision,
+            text=True,
+            check=True,
+            capture_output=True,
+        )
+
+        def correction(
+            operator: str, tenant: str, event: str, apply: bool, expected: int
+        ) -> None:
+            runtime = env | {
+                "APP_DB_PASSWORD": credential
+                if operator == reviewer
+                else env["APP_DB_PASSWORD"]
+            }
+            command = [
+                "docker",
+                "compose",
+                "-p",
+                project,
+                "-f",
+                "docker-compose.yml",
+                "run",
+                "--rm",
+                "--no-deps",
+                "-T",
+                "-e",
+                "POSTGRES_USER=" + operator,
+                "backend-checks",
+                "python",
+                "-m",
+                "app.usage.adjust",
+                "--org",
+                tenant,
+                "--attempt",
+                attempt,
+                "--expected-revision",
+                "1",
+                "--event-id",
+                event,
+                "--input-tokens",
+                "12",
+                "--output-tokens",
+                "2",
+                "--reason",
+                "simulator_report",
+                "--evidence-ref",
+                "case-42",
+                "--apply" if apply else "--dry-run",
+            ]
+            result = subprocess.run(
+                command,
+                env=runtime,
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                timeout=45,
+                check=False,
+            )
+            if expected == 200:
+                assert result.returncode == 0 and json.loads(result.stdout)["simulated"]
+            else:
+                assert result.returncode and f"({expected})" in result.stderr
+
+        correction("nexus_app", team, "denied", True, 403)
+        correction(reviewer, str(uuid4()), "wrong-org", True, 403)
+        correction(reviewer, team, "proof", False, 200)
+        assert (
+            sql("SELECT count(*) FROM usage_events WHERE attempt_id='" + attempt + "'")
+            == "1"
+        )
+        correction(reviewer, team, "proof", True, 200)
+        correction(reviewer, team, "proof", True, 200)
+        correction(reviewer, team, "stale", True, 409)
+        audit = sql(f"""SELECT count(*),max(revision),max(actor) FILTER (WHERE source='manual')
+                   FROM usage_events WHERE attempt_id='{attempt}'""")
+        assert audit == "2|2|demo_reviewer", audit
+        assert (
+            sql(f"""SELECT count(*) FROM usage_events
+            WHERE attempt_id='{attempt}' AND source='manual'
+            AND reason='simulator_report' AND evidence='case-42'""")
+            == "1"
+        )
+        print(
+            "Adjustment CLI: denied runtime and wrong tenant, preview, apply, replay, stale 409",
+            flush=True,
+        )
+        compose("start", "recovery-worker")
+        compose(
+            "exec",
+            "-T",
+            "recovery-worker",
+            "python",
+            "-m",
+            "app.usage.recover",
+            "--once",
+        )
         run("frontend-checks", "npm", "run", "lint")
         run("frontend-checks", "npm", "test")
         subprocess.run(
@@ -266,7 +421,7 @@ def main() -> None:
                 print(result.stdout.strip(), flush=True)
 
         exercise(client, origin, compose, expect, env["JWT_SECRET"], sdk_checks)
-        print("Phase 5 verification passed", flush=True)
+        print("Phase 6 verification passed", flush=True)
     finally:
         compose("down", "--volumes", "--timeout", "15")
 

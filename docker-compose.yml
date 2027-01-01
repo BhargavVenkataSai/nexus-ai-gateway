@@ -93,14 +93,30 @@ services:
       retries: 12
     networks: [edge]
 
-  # Phase 1 reserves the process boundary. No credentials or worker code until Phase 6.
   recovery-worker:
-    profiles: [recovery]
-    scale: 0
     build: ./apps/backend
-    network_mode: none
-    command: ["python", "-c", "raise SystemExit('Recovery is disabled until Phase 6')"]
-    restart: "no"
+    environment:
+      POSTGRES_USER: nexus_app
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?missing}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?missing}
+    networks: [stores]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+    command: ["python", "-m", "app.usage.recover", "--interval-seconds", "60"]
+    restart: on-failure
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/settlement-heartbeat').st_mtime>=180)"
+      interval: 10s
+      start_period: 60s
+      timeout: 10s
+      retries: 2
 
   backend-checks:
     profiles: [checks]

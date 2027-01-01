@@ -154,3 +154,15 @@ Use Redis TIME and one atomic Lua transition per admission or result. Five eligi
 Record the logical result separately from each observed upstream response. Use a closed set of server-generated reasons, grant IDs and numeric HTTP codes. Keep raw errors, tokens and request content out of the history. The final write is bounded and independent of dispatch. A crash or store outage can still leave incomplete evidence.
 
 For latency routing, retain tier precedence and promote unsampled candidates. A failure timestamp shared through Redis puts that candidate last within its tier for 30 seconds or until success. This permits another sample later without counting a failure as a fast success. A permanent provider rejection affects ordering without advancing the transient breaker counter.
+
+## ADR 30 · Reserve the full simulator bound at both scopes
+
+Pin the synthetic price and UTC month on each attempt. For admission, count UTF-8 prompt bytes plus four framing units per message and the normalized output cap. Round the reservation up to twelve decimal places. Acquire the parent and child in that order. Commit both reservations before simulator I/O. A project denial rolls back the parent update. This serializes hot organizations but keeps a single enforceable spending ceiling.
+
+## ADR 31 · Use Redis receipts for quotas and PostgreSQL for spend
+
+Redis server time drives refill. One Lua evaluation tests all applicable scopes before changing any balance. Charge parent RPM on the first attempt and upstream RPM on every attempt. Settle tokens by absolute revision. A lost response can be retried without accumulating credits. Losing the original receipt requires review. Redis never authorizes a spend correction.
+
+## ADR 32 · Reconcile in the original period
+
+Record dispatch intent before sending. Treat expired planned work as unused and expired dispatched work as potentially chargeable up to its reservation. Keep measured totals, estimates and manual adjustments distinguishable. The gateway, scanner and CLI all lock the parent and attempt before entering the same posting function. Preserve the source event and apply signed changes in its original month. Backlog review uses an authenticated SQL operator and scoped grants. A scan or report cannot overwrite a manual revision.

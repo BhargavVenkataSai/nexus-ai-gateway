@@ -26,6 +26,7 @@ from app.providers import simulator
 from app.providers.adapters import ProtocolError
 from app.providers.frames import Complete, Finish, deltas
 from app.routing import Policy
+from app.usage import ledger, quotas
 
 
 class ProviderStatus(Exception):
@@ -188,7 +189,17 @@ class Dispatch(Response):
                         await self.begin(p, current, selection)
                         d.remaining.discard(grant)
                         d.attempts = p.attempts
-                    except BaseException:
+                    except BaseException as exc:
+                        if isinstance(exc, HTTPException):
+                            d.reason = {
+                                403: "budget_exceeded",
+                                422: "quota_capacity",
+                                429: "rate_limited",
+                                504: "deadline",
+                            }.get(exc.status_code, "admission_failed")
+                            d.outcome = "failed" if p.attempts else "rejected"
+                            d.stop = "admission_stopped"
+                            d.skip(grant, d.reason)
                         await breaker.report(self.r.app.state.cache, current, token, "neutral", 0)
                         raise
                     error_or_none = await self.attempt(p, current, token, send)
@@ -239,28 +250,63 @@ class Dispatch(Response):
             p.limit = min(limit, int((self.deadline - time.monotonic()) * 1000))
             if p.limit <= 0:
                 raise HTTPException(504)
-            await run(
+            prompt = simulator.input_size(p.payload["messages"])
+            rules = await ledger.reserve(
                 db,
-                """INSERT INTO provider_attempts
-                (id,request_id,ordinal,org_id,project_id,key_id,model_id,
-                output_cap,timeout_ms,outcome,streaming,selection_reason)
-                VALUES(:aid,:rid,:n,:oid,:pid,:kid,:mid,:cap,:ms,'started',:stream,:selection)""",
-                **p.key,
-                aid=self.attempt_id,
-                selection=selection,
-                rid=p.rid,
-                n=n,
-                mid=m["id"],
-                cap=p.payload["cap"],
-                ms=p.limit,
-                stream=p.stream,
+                p.key,
+                m,
+                self.attempt_id,
+                p.rid,
+                prompt,
+                p.payload["cap"],
+                max(1, int(self.deadline - time.monotonic())) + 30,
+                n == 1,
             )
+        try:
+            await quotas.debit(
+                self.r.app.state.cache,
+                p.key["oid"],
+                self.attempt_id,
+                rules,
+                prompt + p.payload["cap"],
+            )
+            async with self.r.app.state.engine.begin() as db:
+                # Only an admitted dispatch gets an ordinal. Commit it with intent.
+                await run(
+                    db,
+                    """INSERT INTO provider_attempts
+                    (id,request_id,ordinal,org_id,project_id,key_id,model_id,
+                    output_cap,timeout_ms,outcome,streaming,selection_reason)
+                    VALUES(:aid,:rid,:n,:oid,:pid,:kid,:mid,:cap,:ms,'started',:stream,:selection)""",
+                    **p.key,
+                    aid=self.attempt_id,
+                    selection=selection,
+                    rid=p.rid,
+                    n=n,
+                    mid=m["id"],
+                    cap=p.payload["cap"],
+                    ms=p.limit,
+                    stream=p.stream,
+                )
+                await ledger.intent(db, self.attempt_id)
+        except BaseException as exc:
+            # Re-read intent under the same lock even when commit acknowledgement was lost.
+            await asyncio.shield(
+                ledger.release_unsent(
+                    self.r.app.state.engine,
+                    self.r.app.state.cache,
+                    self.attempt_id,
+                    denied=isinstance(exc, HTTPException) and exc.status_code in (422, 429),
+                )
+            )
+            raise
         p.attempts = n
         p.fallback = m["id"] != self.initial
         p.model = m["public_id"]
         p.payload["model"] = m["upstream_name"]
 
     async def attempt(self, p: Plan, m: Row, token: bytes, send: Send) -> HTTPException | None:
+        self.zero_usage = False
         self.outcome = "failed"
         self.upstream_status: int | None = None
         self.category: str | None = None
@@ -307,22 +353,43 @@ class Dispatch(Response):
         task.cancel()
 
     async def finalize(self, p: Plan, start: float) -> None:
-        async with asyncio.timeout(5), self.r.app.state.engine.begin() as db:
+        engine = self.r.app.state.engine
+        async with asyncio.timeout(5), engine.begin() as db:
+            row = await ledger.lock_attempt(db, self.attempt_id)
             await run(
                 db,
-                """UPDATE provider_attempts SET outcome=:status,duration_ms=:elapsed,
-                input_tokens=:prompt,output_tokens=:output,
-                failure_category=:category,upstream_status=:upstream
-                WHERE id=:rid AND org_id=:oid AND project_id=:pid AND outcome='started'""",
+                """UPDATE provider_attempts
+                SET failure_category=:category,upstream_status=:upstream
+                WHERE id=:aid AND org_id=:oid AND project_id=:pid""",
                 **p.key,
-                rid=self.attempt_id,
-                status=self.outcome,
+                aid=self.attempt_id,
                 category=self.category,
                 upstream=self.upstream_status,
-                elapsed=int((time.monotonic() - start) * 1000),
-                prompt=self.usage.get("prompt_tokens"),
-                output=self.usage.get("completion_tokens"),
             )
+            elapsed = int((time.monotonic() - start) * 1000)
+            if self.usage or self.zero_usage:
+                await ledger.post(
+                    db,
+                    row,
+                    "reported",
+                    self.usage.get("prompt_tokens", 0),
+                    self.usage.get("completion_tokens", 0),
+                    "completion",
+                    outcome=self.outcome,
+                    elapsed=elapsed,
+                )
+            else:
+                # A disconnect or timeout does not prove zero consumption.
+                await run(
+                    db,
+                    """UPDATE provider_attempts SET outcome=:outcome,duration_ms=:elapsed
+                    WHERE id=:aid AND outcome='started'""",
+                    outcome=self.outcome,
+                    elapsed=elapsed,
+                    aid=self.attempt_id,
+                )
+        if self.usage or self.zero_usage:
+            await ledger.reconcile(engine, self.r.app.state.cache, self.attempt_id)
 
     async def write(self, send: Send, body: bytes, last: bool = False) -> None:
         if not self.committed:
@@ -351,6 +418,7 @@ class Dispatch(Response):
                 ) as response:
                     self.upstream_status = response.status_code
                     if response.status_code != 200:
+                        self.zero_usage = True
                         self.transient = response.status_code in (429, 500, 502, 503, 504)
                         raise ProviderStatus
                     await self.deliver(p, response, timer, send, end)
@@ -405,6 +473,10 @@ class Dispatch(Response):
         except (OSError, TimeoutError):
             pass
 
+    async def estimate(self, p: Plan) -> Row:
+        async with self.r.app.state.engine.connect() as db:
+            return await ledger.summary(db, p.rid, self.attempt_id, self.usage)
+
     async def deliver(
         self, p: Plan, response: httpx.Response, timer: asyncio.Timeout, send: Send, end: float
     ) -> None:
@@ -434,6 +506,7 @@ class Dispatch(Response):
             if time.monotonic() >= end:
                 raise TimeoutError
             self.usage = usage(result.input_tokens, result.output_tokens)
+            gateway.update(await self.estimate(p))
             reply = JSONResponse(
                 base
                 | {
@@ -477,6 +550,7 @@ class Dispatch(Response):
             if isinstance(part, Finish):
                 self.usage = usage(part.prompt, part.output)
                 if p.include_usage:
+                    gateway.update(await self.estimate(p))
                     await self.write(
                         send, frame(base | {"choices": [], "usage": self.usage, "gateway": gateway})
                     )

@@ -1,6 +1,6 @@
 # Nexus AI Gateway implementation plan
 
-**Phase 5 is on main and awaits approval.** Review the simulator-only changes on `phase-5-fixes`. Do not merge fixes or advance the project until approved.
+**Phase 5 approved and merged. Phase 6 under review.** Metered simulator traffic runs on `phase-6`. Review quotas, reservations, usage corrections and worker recovery before merging.
 
 ## Review map
 
@@ -30,7 +30,7 @@ Work in order. The exit evidence column identifies the most important phase-spec
 
 ## Phase 6 portfolio milestone
 
-After the Phase 6 gate passes, tag the verified commit locally as `v0.1.0-demo`. Include a short README, SDK or CLI walkthrough, synthetic prices, explicit demo labels and captured test results. Rehearse registration, project key issuance, two simulated providers, routing, fallback, limits, hard budget denial and settlement from a clean checkout. Expose attempt and balance evidence through scoped API reads by Phase 6. No dashboard or telemetry stack is needed for this milestone. Keep Phase 7–11 and live integrations listed as pending. Publishing or deploying remains separate.
+After the Phase 6 gate passes, tag the reviewed revision locally as `v0.1.0-demo`. Include a short README, SDK or CLI walkthrough, synthetic prices, explicit demo labels and captured test results. Rehearse registration, project key issuance, two simulated providers, routing, fallback, limits, hard budget denial and settlement from a clean checkout. Expose attempt and balance evidence through scoped API reads by Phase 6. No dashboard or telemetry stack is needed for this milestone. Keep Phase 7–11 and live integrations listed as pending. Publishing or deploying remains separate.
 
 ## Phase 1 work order
 
@@ -38,7 +38,7 @@ After the Phase 6 gate passes, tag the verified commit locally as `v0.1.0-demo`.
 2. Resolve Docker engine availability and verify the Linux context. Prefer Node 26 LTS and a Python 3.12 virtual environment. Check package engines, peers, native modules and clean install, build and test results. Use Node 24 LTS only for a documented incompatibility, then retest and align local, container and CI versions. Lock compatible versions without global runtime changes where feasible.
 3. Add minimal FastAPI lifespan management, validated settings, non-secret logging, correlation IDs, async PostgreSQL and Redis connectivity, migration scaffolding, liveness, general readiness and PostgreSQL-only access readiness for refresh, session discovery, logout and revocations with independent ingress routing. Use a blank baseline if migration tooling requires one. Business tables begin in their owning phases.
 4. Add the strict Vite React shell and typed health query with real loading, degraded and retry states. Set up Tailwind, accessible controls, lint, Vitest and React Testing Library. Defer heavy features until first use.
-5. Wire local Dockerfiles and Compose with health checks, non-root application users, private store ports, database persistence and graceful shutdown. Keep development overrides separate from production settings. Document startup, test and shutdown commands and placeholder-only .env.example. Document the dedicated backend-image worker, restart policy, minute cadence and health signal. Keep it disabled until Phase 6 supplies the [recovery and adjustment commands](DATABASE_DESIGN.md).
+5. Wire local Dockerfiles and Compose with health checks, non-root application users, private store ports, database persistence and graceful shutdown. Keep development overrides separate from production settings. Document startup, test and shutdown commands and placeholder-only .env.example. Document the dedicated backend-image worker, restart policy, minute cadence and health signal. Phase 6 enables the [recovery and adjustment commands](DATABASE_DESIGN.md).
 6. Add GitHub Actions for pushes and pull requests with Python lint and types, Pytest, frontend lint, TypeScript, Vitest and production builds. Use disposable PostgreSQL and Redis for integration checks. Start with real foundation tests. Add regression jobs as new features arrive.
 7. Reproduce from a clean install. Verify lint, Python types, TypeScript, unit tests, readiness transitions, versioned migrations, production frontend build and container smoke tests. Record actual outcomes and any unresolved prerequisite before proposing Phase 2.
 8. Check the commit and outgoing history for secrets. Push the reviewed branch to the verified private remote. Require a successful hosted GitHub Actions run covering every required job for that commit. Record the commit SHA, run URL and results in the phase evidence. On failure fix and push again. Local checks alone cannot close the gate. Do not deploy, publish packages or create a public release.
@@ -62,4 +62,4 @@ After the Phase 6 gate passes, tag the verified commit locally as `v0.1.0-demo`.
 | UI and ledger totals disagree | 7–9 | Compare known synthetic attempts with SQL totals and charts, including retries and cancellations. |
 | Portfolio demo mistaken for live validation | 10–11 | Label simulated data in every view and report only executed measurements. |
 
-**Review gate.** Stop after the Phase 5 evidence in PROGRESS.md. Merging and starting Phase 6 require approval.
+**Review gate.** Stop after the Phase 6 evidence in PROGRESS.md. Merge, the local demo tag and Phase 7 require approval.

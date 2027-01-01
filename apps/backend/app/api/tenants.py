@@ -179,6 +179,7 @@ async def create_organization(r: Request, body: Settings, response: Response) ->
             RETURNING id,name,slug,version,created_at""",
             **body.model_dump(),
         )
+        await run(db, "INSERT INTO budgets(org_id) VALUES(:oid)", oid=org["id"])
         await add_member(db, org["id"], uid, "owner")
         await audit(r, db, org["id"], uid, "organization.created", org["id"], "owner")
         return tagged(response, org | {"role": "owner"})
@@ -398,6 +399,12 @@ async def create_project(r: Request, org_id: UUID, body: Settings, response: Res
             RETURNING id,name,slug,version,created_at""",
             oid=org_id,
             **body.model_dump(),
+        )
+        await run(
+            db,
+            "INSERT INTO budgets(org_id,project_id) VALUES(:oid,:pid)",
+            oid=org_id,
+            pid=item["id"],
         )
         await audit(r, db, org_id, uid, "project.created", item["id"])
         return tagged(response, item)

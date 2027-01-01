@@ -199,6 +199,17 @@ async def discover(r: Request, org_id: UUID, provider_id: UUID, body: Input) -> 
                 name=name,
                 public=row["slug"] + "/" + name,
             )
+            await run(
+                db,
+                """INSERT INTO model_prices(org_id,model_id,input_rate,output_rate)
+                SELECT org_id,id,CASE WHEN upstream_name='compact' THEN 0.5 ELSE 1 END,
+                    CASE WHEN upstream_name='compact' THEN 1 ELSE 2 END
+                FROM models m WHERE org_id=:oid AND provider_id=:pid AND upstream_name=:name
+                AND NOT EXISTS(SELECT FROM model_prices WHERE model_id=m.id)""",
+                oid=org_id,
+                pid=provider_id,
+                name=name,
+            )
             items.append(
                 await one(
                     db,

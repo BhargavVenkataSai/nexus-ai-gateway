@@ -1,5 +1,9 @@
 # Interview preparation
 
+## Phase 6 walkthrough
+
+A project has USD 0.010 left and two generations each need USD 0.007. Trace the winning parent and child locks, the refused sibling and a final charge of USD 0.004. Then interrupt dispatch before a receipt arrives. Explain why an expired planned hold closes at zero while a dispatched one first posts an estimate. A later absolute report becomes a signed delta in the original month. Redis receives an absolute target and monotonic revision. A repeated acknowledgment changes neither ledger nor bucket. Show how an expired receipt requires review without delaying a financial correction.
+
 ## Phase 5 walkthrough
 
 **Why try an unmeasured model first?** Sorting unknown latency last can starve a new model of samples. A failure leaves latency unknown, so a separate Redis timestamp moves that candidate behind healthy peers for 30 seconds. This keeps failure latency out of the successful moving average.
