@@ -24,6 +24,7 @@ from app.api.health import Probes, router
 from app.auth.security import Security, Unauthorized, security
 from app.core.settings import Settings
 from app.db.connection import expected_revision, open_engine
+from app.decisions import Decision
 from app.gateway import Gateway
 
 logger = logging.getLogger("uvicorn.error")
@@ -132,6 +133,18 @@ async def dispatch(r: Request) -> Response | None:
     return None
 
 
+async def save_decision(r: Request, status: int) -> None:
+    decision: Decision = r.state.decision
+    # Validation may reject a body before the endpoint has authenticated the caller.
+    if not decision.key and status in (415, 422):
+        try:
+            async with r.app.state.engine.begin() as db:
+                decision.key = await inference.identify(r, db)
+        except HTTPException:
+            return
+    await decision.record(r.app.state.engine, r.state.request_id, status)
+
+
 class RequestContext:
     """Pass ASGI receive and send through directly, including disconnects."""
 
@@ -145,6 +158,8 @@ class RequestContext:
         rid = r.state.request_id = str(uuid4())
         start = r.state.start = monotonic()
         chat = scope["path"] == "/v1/chat/completions" and r.method == "POST"
+        if chat:
+            r.state.decision = Decision()
         status = 0
 
         async def forward(message: Message) -> None:
@@ -184,6 +199,21 @@ class RequestContext:
                 )
             )
             response = JSONResponse({"status": "error"}, status_code=500)
+        finally:
+            if chat:
+                code = status or (response.status_code if response is not None else 499)
+                try:
+                    await asyncio.shield(save_decision(r, code))
+                except (SQLAlchemyError, TimeoutError, OSError) as exc:
+                    logger.error(
+                        json.dumps(
+                            {
+                                "event": "decision_write_failed",
+                                "request_id": rid,
+                                "exception_class": type(exc).__name__,
+                            }
+                        )
+                    )
         if response is not None and not status:
             await response(scope, receive, forward)
         record: dict[str, object] = {

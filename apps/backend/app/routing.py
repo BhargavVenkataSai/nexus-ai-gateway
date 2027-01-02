@@ -96,7 +96,7 @@ def ordered(strategy: str, models: list[Row], draw: random.Random | None = None)
         elif strategy == "availability":
             value = float(m["probe"])
         elif strategy == "latency":
-            value = m["latency"] or float("inf")
+            value = float("inf") if m.get("penalized") else m["latency"]
         elif strategy == "weighted":
             value = rng.expovariate(m["weight"])
         return m["tier"], value, m["rank"], str(m["id"])

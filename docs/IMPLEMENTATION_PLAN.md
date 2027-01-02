@@ -1,6 +1,6 @@
 # Nexus AI Gateway implementation plan
 
-**Phase 4 approved and merged. Phase 5 under review.** Simulator-only reliability work lives on `phase-5`. The next gate is approval of the migration, routing behavior and verification evidence.
+**Phase 5 is on main and awaits approval.** Review the simulator-only changes on `phase-5-fixes`. Do not merge fixes or advance the project until approved.
 
 ## Review map
 

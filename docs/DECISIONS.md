@@ -148,3 +148,9 @@ Pin the policy revision once. Persist the request and its first dispatch togethe
 ## ADR 28 · Lease one simulator probe across workers
 
 Use Redis TIME and one atomic Lua transition per admission or result. Five eligible failures open a circuit for 30 seconds. The first eligible worker acquires an exclusive probe through the remaining total deadline plus five seconds. Rotate the generation at opening, probe acquisition and completion. Ignore stale reports. Keep retry admission under a shared 30-per-minute window per provider configuration, with one same-candidate retry and a maximum of three dispatches per request. Use full jitter up to 200 ms for that one repeat. These are development settings. A process crash may leave a started attempt until recovery is implemented.
+
+## ADR 29 · Explain admission and sample new candidates
+
+Record the logical result separately from each observed upstream response. Use a closed set of server-generated reasons, grant IDs and numeric HTTP codes. Keep raw errors, tokens and request content out of the history. The final write is bounded and independent of dispatch. A crash or store outage can still leave incomplete evidence.
+
+For latency routing, retain tier precedence and promote unsampled candidates. A failure timestamp shared through Redis puts that candidate last within its tier for 30 seconds or until success. This permits another sample later without counting a failure as a fast success. A permanent provider rejection affects ordering without advancing the transient breaker counter.

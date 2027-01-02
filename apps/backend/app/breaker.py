@@ -13,14 +13,15 @@ local k = KEYS[1]
 local op, token, result = ARGV[1], ARGV[2], ARGV[3]
 local t = redis.call('TIME')
 local now = tonumber(t[1])*1000 + math.floor(tonumber(t[2])/1000)
-local state = redis.call('HMGET', k, 'epoch', 'until', 'failures', 'ms', 'sample')
+local state = redis.call('HMGET', k, 'epoch', 'until', 'failures', 'ms', 'sample', 'failed_at')
 local epoch = state[1] or ''
 local gate = tonumber(state[2]) or 0
 local failures = tonumber(state[3]) or 0
 local latency = tonumber(state[4]) or 0
 if now - (tonumber(state[5]) or 0) > 300000 then latency = 0 end
 if op == 'peek' then
-    return {gate > now and -1 or (gate > 0 and 1 or 0), latency}
+    return {gate > now and -1 or (gate > 0 and 1 or 0), latency,
+        now - (tonumber(state[6]) or 0) < 30000 and 1 or 0}
 end
 if op == 'admit' then
     if gate > now then return false end
@@ -34,11 +35,17 @@ if op == 'admit' then
 end
 if epoch ~= token or (gate > 0 and gate <= now) then return 0 end
 if result == 'success' then
+    redis.call('HDEL', k, 'failed_at')
     local sample = tonumber(ARGV[4])
     if latency > 0 then sample = math.floor((latency*3 + sample)/4) end
     redis.call('HSET', k, 'failures', 0, 'until', 0, 'ms', sample, 'sample', now)
     if gate > 0 then redis.call('HSET', k, 'epoch', ARGV[5]) end
-elseif result == 'failure' then
+elseif result == 'failure' or result == 'penalty' then
+    redis.call('HSET', k, 'failed_at', now)
+    if result == 'penalty' then
+        if gate > 0 then redis.call('HSET', k, 'until', now, 'epoch', ARGV[5]) end
+        return 1
+    end
     failures = failures + 1
     redis.call('HSET', k, 'failures', failures)
     if gate > 0 or failures >= 5 then
@@ -69,8 +76,8 @@ def health_key(model: Row) -> str:
 
 
 async def snapshot(cache: Any, model: Row) -> bool:
-    state, ms = await evaluate(cache, SCRIPT, health_key(model), "peek")
-    model.update(probe=state == 1, latency=ms)
+    state, ms, penalized = await evaluate(cache, SCRIPT, health_key(model), "peek")
+    model.update(probe=state == 1, latency=ms, penalized=bool(penalized))
     return bool(state >= 0)
 
 

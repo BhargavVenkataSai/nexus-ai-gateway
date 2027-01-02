@@ -2,6 +2,10 @@
 
 ## Phase 5 walkthrough
 
+**Why try an unmeasured model first?** Sorting unknown latency last can starve a new model of samples. A failure leaves latency unknown, so a separate Redis timestamp moves that candidate behind healthy peers for 30 seconds. This keeps failure latency out of the successful moving average.
+
+**Why record a request with no attempts?** A capacity rejection explains a user-visible error without implying provider traffic. A skipped grant gets an internal reason and no dispatch ordinal.
+
 Explain how two failed attempts and a successful fallback yield one request and three ordered rows. Show the policy reference, the per-attempt slot count during backoff and the first content boundary. Then race two workers after cooldown, expire the winning lease and deliver an old success. The generation check keeps the newer probe authoritative. Explain why the SDK needs a retry hint on an HTTP error and an explicit zero-retry setting for a lost response.
 
 ## Phase 4 walkthrough

@@ -1,5 +1,9 @@
 # PostgreSQL design
 
+Revision [0005_decisions](../apps/backend/migrations/versions/0005_decisions.py) adds selection_reason, failure_category and nullable upstream_status to provider_attempts. Legacy rows retain all original fields. The latest ordinal supplies a historical outcome, with unfinished work marked unknown. The migration labels historical decisions legacy and leaves unobserved upstream status null.
+
+gateway_requests adds final_status, final_reason and skipped_candidates. The latter is a JSON array of project grant IDs and controlled reasons. The application can update only these three new request columns and the permitted attempt result fields. An authenticated rejection can have zero attempts. Unauthenticated calls have no trusted tenant and remain in request logs. Downgrading this revision drops the new diagnostics.
+
 Revision [0005_routing](../apps/backend/migrations/versions/0005_routing.py) copies the original ID, tenant, project, key, creation timestamp and stream mode into gateway_requests, then links each legacy provider_attempts row at ordinal 1. The first dispatch retains the request UUID. Subsequent attempts have independent UUIDs. A composite foreign key enforces matching tenant, project, key and mode. Unique (request_id, ordinal) and ordinals 1 through 3 protect the dispatch bound. The runtime role may select and insert request and policy records. Attempts retain their restricted terminal updates.
 
 A request records the exact routing_policies revision or null for an exact model. Revisions are append-only and scoped by organization, project and alias. Count requests from gateway_requests and dispatches from provider_attempts. The migration refuses downgrade when policy data or multi-attempt groups would be lost. Restore a pre-upgrade backup for that rollback. The isolated verifier compares every original attempt field after upgrading a populated Phase 4 database.

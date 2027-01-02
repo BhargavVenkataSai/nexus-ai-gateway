@@ -21,6 +21,7 @@ from starlette.types import Receive, Scope, Send
 
 from app import breaker
 from app.db.queries import Row, run
+from app.decisions import Decision
 from app.providers import simulator
 from app.providers.adapters import ProtocolError
 from app.providers.frames import Complete, Finish, deltas
@@ -102,6 +103,7 @@ class Dispatch(Response):
     ):
         super().__init__()
         self.r = r
+        self.decision: Decision = r.state.decision
         self.gateway: Gateway = r.app.state.gateway
         self.admit = admit
         self.refresh = refresh
@@ -139,25 +141,32 @@ class Dispatch(Response):
                 self.deadline, self.r.state.start + p.policy.max_total_timeout_ms / 1000
             )
         error = HTTPException(503, headers={"Retry-After": "1"})
+        d = self.decision
         for model in p.candidates:
+            grant = model["grant_id"]
             for repeat in range(retries + 1):
                 if p.attempts >= budget:
+                    d.stop = "attempt_limit"
                     raise error
                 if repeat:
                     if not await breaker.retry_allowed(self.r.app.state.cache, model):
+                        d.skip(grant, "retry_limit")
                         break
                     await self.backoff()
                 try:
                     async with asyncio.timeout(self.deadline - time.monotonic()):
                         current = await self.refresh(model["id"])
                 except TimeoutError:
+                    d.stop = d.reason = "deadline"
                     raise HTTPException(504) from None
                 if not current or not self.compatible(p, current):
+                    d.skip(grant, "not_visible" if not current else "context_limit")
                     break
                 if (
                     self.gateway.active.total() >= self.gateway.capacity
                     or self.gateway.active[current["provider_id"]] >= self.gateway.per_provider
                 ):
+                    d.skip(grant, "capacity")
                     break
                 with self.gateway.slot(current["provider_id"]):
                     token = await breaker.acquire(
@@ -166,18 +175,33 @@ class Dispatch(Response):
                         max(1, int((self.deadline - time.monotonic()) * 1000) + 5000),
                     )
                     if not token:
+                        d.skip(grant, "circuit_open")
                         break
                     try:
-                        await self.begin(p, current)
+                        selection: str = p.policy.strategy if p.policy else "pinned"
+                        if selection == "latency" and not model["latency"]:
+                            selection = "latency_unsampled"
+                        if repeat:
+                            selection = "retry"
+                        elif p.attempts:
+                            selection = "fallback"
+                        await self.begin(p, current, selection)
+                        d.remaining.discard(grant)
+                        d.attempts = p.attempts
                     except BaseException:
                         await breaker.report(self.r.app.state.cache, current, token, "neutral", 0)
                         raise
                     error_or_none = await self.attempt(p, current, token, send)
                 if error_or_none is None:
+                    if self.outcome != "success":
+                        d.stop = "terminal_failure"
                     return
                 error = error_or_none
                 if not self.transient or self.committed:
+                    d.stop = "terminal_failure"
                     raise error
+        if not p.attempts and d.skipped:
+            d.reason = d.skipped[-1]["reason"]
         raise error
 
     def compatible(self, p: Plan, model: Row) -> bool:
@@ -193,7 +217,7 @@ class Dispatch(Response):
             raise HTTPException(504)
         await asyncio.sleep(delay)
 
-    async def begin(self, p: Plan, m: Row) -> None:
+    async def begin(self, p: Plan, m: Row, selection: str) -> None:
         field = "first_token_timeout_ms" if p.stream else "json_attempt_timeout_ms"
         default = 30000 if p.stream else 60000
         limit = m[field] or (getattr(p.policy, field) if p.policy else default)
@@ -219,10 +243,11 @@ class Dispatch(Response):
                 db,
                 """INSERT INTO provider_attempts
                 (id,request_id,ordinal,org_id,project_id,key_id,model_id,
-                output_cap,timeout_ms,outcome,streaming)
-                VALUES(:aid,:rid,:n,:oid,:pid,:kid,:mid,:cap,:ms,'started',:stream)""",
+                output_cap,timeout_ms,outcome,streaming,selection_reason)
+                VALUES(:aid,:rid,:n,:oid,:pid,:kid,:mid,:cap,:ms,'started',:stream,:selection)""",
                 **p.key,
                 aid=self.attempt_id,
+                selection=selection,
                 rid=p.rid,
                 n=n,
                 mid=m["id"],
@@ -237,6 +262,8 @@ class Dispatch(Response):
 
     async def attempt(self, p: Plan, m: Row, token: bytes, send: Send) -> HTTPException | None:
         self.outcome = "failed"
+        self.upstream_status: int | None = None
+        self.category: str | None = None
         self.usage = {}
         self.transient = False
         self.first_ms = 0
@@ -246,7 +273,7 @@ class Dispatch(Response):
         except HTTPException as exc:
             return exc
         except (asyncio.CancelledError, OSError):
-            self.outcome = "cancelled"
+            self.category = self.outcome = "cancelled"
             raise
         finally:
             cleanup = asyncio.create_task(self.finish(p, m, token))
@@ -258,12 +285,16 @@ class Dispatch(Response):
         return None
 
     async def finish(self, p: Plan, m: Row, token: bytes) -> None:
+        self.decision.outcome = self.outcome
+        self.decision.reason = self.category or "completed"
         await self.finalize(p, self.started)
         result = "neutral"
         if self.outcome == "success":
             result = "success"
         elif self.outcome != "cancelled" and self.transient:
             result = "failure"
+        elif self.outcome == "failed":
+            result = "penalty"
         try:
             await breaker.report(self.r.app.state.cache, m, token, result, self.first_ms)
         except HTTPException:
@@ -280,11 +311,14 @@ class Dispatch(Response):
             await run(
                 db,
                 """UPDATE provider_attempts SET outcome=:status,duration_ms=:elapsed,
-                input_tokens=:prompt,output_tokens=:output
+                input_tokens=:prompt,output_tokens=:output,
+                failure_category=:category,upstream_status=:upstream
                 WHERE id=:rid AND org_id=:oid AND project_id=:pid AND outcome='started'""",
                 **p.key,
                 rid=self.attempt_id,
                 status=self.outcome,
+                category=self.category,
+                upstream=self.upstream_status,
                 elapsed=int((time.monotonic() - start) * 1000),
                 prompt=self.usage.get("prompt_tokens"),
                 output=self.usage.get("completion_tokens"),
@@ -315,6 +349,7 @@ class Dispatch(Response):
                 async with self.gateway.client.stream(
                     "POST", "/stream" if p.stream else "/json", json=p.payload
                 ) as response:
+                    self.upstream_status = response.status_code
                     if response.status_code != 200:
                         self.transient = response.status_code in (429, 500, 502, 503, 504)
                         raise ProviderStatus
@@ -322,13 +357,17 @@ class Dispatch(Response):
             self.outcome = "success"
             return
         except (TimeoutError, httpx.TimeoutException):
-            self.outcome = "timeout"
+            self.category = self.outcome = "timeout"
             self.transient = True
             status, code = 504, "attempt_timeout"
-        except (ProtocolError, ValidationError, httpx.TransportError):
+        except (ProtocolError, ValidationError, httpx.TransportError) as failure:
+            self.category = "transport" if isinstance(failure, httpx.TransportError) else "protocol"
             self.transient = True
             status, code = 502, "provider_failure"
         except (ProviderStatus, httpx.HTTPError):
+            self.category = {401: "credentials", 403: "credentials", 429: "throttled"}.get(
+                self.upstream_status or 0, "upstream"
+            )
             status, code = 502, "provider_failure"
         except OSError:
             raise
@@ -342,6 +381,7 @@ class Dispatch(Response):
                     }
                 )
             )
+            self.category = "internal"
             self.transient = False
             status, code = 500, "internal_error"
         if not self.committed:

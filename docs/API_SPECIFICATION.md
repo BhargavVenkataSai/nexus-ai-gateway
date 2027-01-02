@@ -138,7 +138,7 @@ Example route configuration using synthetic IDs resolved from the demo catalog. 
 }
 ```
 
-Strategies are `priority`, `cost`, `latency`, `availability` and `weighted`. Order tiers ascending. Enforce server bounds over policy settings. The example deliberately disables same-candidate retry to exhibit fallback.
+Strategies are `priority`, `cost`, `latency`, `availability` and `weighted`. Order tiers ascending. In latency mode try unsampled candidates first, then increasing successful first-output latency. Put failures from the last 30 seconds behind both groups. Rank and stable ID break ties. Request and attempt decisions are internal and never expose alternate grants to callers. Enforce server bounds over policy settings. The example deliberately disables same-candidate retry to exhibit fallback.
 
 ### Timeout resolution
 

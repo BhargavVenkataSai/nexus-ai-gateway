@@ -213,8 +213,11 @@ def main() -> None:
         run("migrate", "alembic", "upgrade", "head")
         expect(200, 200)
         preserved = sql("""SELECT count(*) FROM provider_attempts a
-            JOIN legacy_snapshot old ON (to_jsonb(a)-'ordinal'-'request_id')=to_jsonb(old)
+            JOIN legacy_snapshot old ON (to_jsonb(a)-'ordinal'-'request_id'-'selection_reason'
+                -'failure_category'-'upstream_status')=to_jsonb(old)
             JOIN gateway_requests r ON r.id=a.id AND a.request_id=r.id AND a.ordinal=1
+            AND r.final_status=old.outcome AND r.final_reason='legacy'
+            AND a.selection_reason='legacy' AND a.upstream_status IS NULL
             AND r.created_at=old.created_at AND r.streaming=old.streaming""")
         assert preserved == "2", preserved
         print(

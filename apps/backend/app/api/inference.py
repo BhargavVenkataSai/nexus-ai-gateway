@@ -12,6 +12,7 @@ from app import breaker
 from app.api.catalog import GRANTED, check_envelope
 from app.auth.security import Input, Unauthorized, security
 from app.db.queries import Row, one, run
+from app.decisions import Decision
 from app.gateway import Dispatch, Plan
 from app.providers import simulator
 from app.routing import Policy, ordered
@@ -56,9 +57,7 @@ class Chat(Input):
         return self
 
 
-async def authorize(r: Request, db: AsyncConnection, scope: str) -> Row:
-    if r.query_params:
-        raise HTTPException(422)
+async def identify(r: Request, db: AsyncConnection) -> Row:
     headers = r.headers.getlist("authorization")
     if len(headers) != 1:
         raise HTTPException(401)
@@ -80,6 +79,15 @@ async def authorize(r: Request, db: AsyncConnection, scope: str) -> Row:
         raise HTTPException(401)
     if key.pop("expired"):
         raise Unauthorized("expired")
+    return key
+
+
+async def authorize(r: Request, db: AsyncConnection, scope: str) -> Row:
+    key = await identify(r, db)
+    if scope == "chat:write":
+        r.state.decision.key = key
+    if r.query_params:
+        raise HTTPException(422)
     if scope not in key.pop("scopes"):
         raise HTTPException(403)
     await run(
@@ -142,6 +150,7 @@ def timeout_ms(
 
 @router.post("/chat/completions")
 async def chat(r: Request, body: Chat) -> Response:
+    r.state.decision.streaming = body.stream
     return Dispatch(r, lambda: admit(r, body), lambda mid: refresh(r, mid))
 
 
@@ -167,6 +176,7 @@ async def admit(r: Request, body: Chat) -> Plan:
     messages = [m.model_dump() for m in body.messages]
     options = body.model_dump(include={"temperature", "top_p"}, exclude_none=True)
     size = simulator.input_size(messages)
+    decision: Decision = r.state.decision
     policy = None
     policy_id = None
     async with r.app.state.engine.begin() as db:
@@ -183,13 +193,15 @@ async def admit(r: Request, body: Chat) -> Plan:
             if not revision:
                 raise HTTPException(404)
             policy = Policy.model_validate(revision["policy"])
-            policy_id = revision["id"]
+            policy_id = decision.policy_id = revision["id"]
             candidates = {c.project_model_id: c.model_dump() for c in policy.candidates}
             rows = await db.execute(
                 text(SELECT_MODEL + " AND pm.id=ANY(CAST(:ids AS uuid[]))"),
                 key | {"ids": list(candidates)},
             )
             models = [dict(row) | candidates[row["grant_id"]] for row in rows.mappings()]
+            for missing in candidates.keys() - {m["grant_id"] for m in models}:
+                decision.skip(missing, "not_visible")
         else:
             exact = await one(
                 db, SELECT_MODEL + " AND m.public_id=:target", **key, target=body.model
@@ -200,7 +212,11 @@ async def admit(r: Request, body: Chat) -> Plan:
     compatible = [
         m for m in models if cap <= m["output_limit"] and size + cap <= m["context_limit"]
     ]
+    for m in models:
+        if m not in compatible:
+            decision.skip(m["grant_id"], "context_limit")
     if not compatible:
+        decision.reason = "context_limit"
         raise HTTPException(422)
     eligible = []
     for m in compatible:
@@ -208,6 +224,11 @@ async def admit(r: Request, body: Chat) -> Plan:
             # Synthetic relative input/output rates, never a monetary charge.
             m["cost"] = (size + 2 * cap) * (1 if m["upstream_name"] == "compact" else 2)
             eligible.append(m)
+            decision.remaining.add(m["grant_id"])
+        else:
+            decision.skip(m["grant_id"], "circuit_open")
+    if not eligible:
+        decision.reason = "circuit_open"
     if policy:
         eligible = ordered(policy.strategy, eligible)
     return Plan(

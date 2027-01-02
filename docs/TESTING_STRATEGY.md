@@ -1,5 +1,7 @@
 # Verification strategy
 
+Phase 5 fixes extend [test_routing.py](../apps/backend/tests/test_routing.py). Warm one model, make its unsampled peer return 503 and assert the order across two requests. Compare selection reasons, upstream status and failure codes with real dispatches. Check that 404, validation and capacity rejection persist one logical row with no attempts. Verify the final result of a malformed stream after HTTP 200.
+
 Phase 5 adds [routing tests](../apps/backend/tests/test_routing.py). Exercise all five orderings with deterministic weights, a later tier and latency ties. Publish and invoke revisions under full and restricted keys. Inspect persisted attempt order, effective JSON and first-token bounds, outcomes and the exact revision ID. Force failures before and after the first delta. A single-slot test checks capacity at each dispatch, during backoff and on exit. Two separate interpreters compete for a Redis probe after the open interval. A stale lease cannot close a newer circuit.
 
 The isolated verifier upgrades to 0004, seeds JSON and cancelled SSE history and compares both rows after 0005. During a Redis outage, both official SDKs enable two retries against a real local 503. Each transport must count one POST and see `x-should-retry: false`. The normal SDK path keeps retries disabled for connection loss.

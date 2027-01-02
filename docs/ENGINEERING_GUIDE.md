@@ -2,7 +2,7 @@
 
 ## Trace a simulator route
 
-Start at [publication and ordering](../apps/backend/app/routing.py). Follow a project grant through [admission](../apps/backend/app/api/inference.py), [shared health](../apps/backend/app/breaker.py) and [dispatch](../apps/backend/app/gateway.py). A tier sorts before every score. Priority uses rank. Cost multiplies the input estimate plus twice the output cap by one for compact and two for text. Latency uses the successful first-output moving average, with rank for cold models. Availability prefers closed circuits to probes. Weighted order draws an exponential sample per candidate with its weight as rate. The permutation has no duplicates. Stable IDs break rank ties.
+Start at [publication and ordering](../apps/backend/app/routing.py). Follow a project grant through [admission](../apps/backend/app/api/inference.py), [shared health](../apps/backend/app/breaker.py) and [dispatch](../apps/backend/app/gateway.py). A tier sorts before every score. Priority uses rank. Cost multiplies the input estimate plus twice the output cap by one for compact and two for text. Latency tries unsampled candidates first within their tier, then uses the successful first-output moving average. Redis puts recent failures last for 30 seconds. A success clears the penalty. Availability prefers closed circuits to probes. Weighted order draws an exponential sample per candidate with its weight as rate. The permutation has no duplicates. Stable IDs break rank ties.
 
 A model override takes precedence over the policy and server timers. Backoff and output share the ingress deadline. The simulator uses an in-memory HTTPX transport. Local capacity covers one active attempt through cleanup. The lease coordinates probes across processes. Read the history by request_id and ordinal to distinguish a retry from a model change.
 
@@ -53,6 +53,8 @@ Read [catalog configuration](../apps/backend/app/api/catalog.py) alongside [the 
 The [simulator](../apps/backend/app/providers/simulator.py) returns deterministic words and synthetic counts. [The JSON codecs](../apps/backend/app/providers/adapters.py) have no transport. The four fixture suites exercise request mapping and response normalization separately from the simulated end-to-end path. No live vendor support is claimed.
 
 Run `python scripts/verify.py` with the prerequisites in the README. The [Python](../apps/backend/tests/sdk_check.py) and [JavaScript](../apps/frontend/tests/sdk.mjs) clients share the proxy container's network namespace. Both use its localhost certificate, a scoped key on stdin and zero retries. The two clients each make three JSON and three streaming requests. An extra Python wire check completes and a deliberate socket close cancels one more stream. PostgreSQL must show 13 successes, one cancellation and zero started rows. Conflicting caps, invalid caps and unsupported options must leave the count unchanged. Trace the expired JWT and subsequent project key revocation in [outages.py](../scripts/outages.py).
+
+To trace a request, start with [the decision record](../apps/backend/app/decisions.py) and left join provider_attempts on request_id. Count attempt IDs to preserve zero-dispatch requests. Check final_status separately from HTTP status because a committed stream can still fail. Use [the routing tests](../apps/backend/tests/test_routing.py) to reproduce a saturated gateway, a failed cold candidate and a successful fallback.
 
 ## 4 · Async transport
 

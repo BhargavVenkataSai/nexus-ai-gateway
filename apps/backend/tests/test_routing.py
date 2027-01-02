@@ -163,6 +163,18 @@ async def test_route_attempts(client: httpx.AsyncClient, monkeypatch: pytest.Mon
             )
             assert res.status_code == expected, res.text
             rows = await history(res)
+            request = await decision(res)
+            assert request["final_status"] == ("success" if expected == 200 else "failed")
+            assert request["final_reason"] == (
+                "completed" if expected == 200 else "credentials" if status == 403 else "upstream"
+            )
+            assert [a["selection_reason"] for a in rows] == ["priority", "retry", "fallback"][
+                : len(rows)
+            ]
+            assert [a["upstream_status"] for a in rows] == (
+                [503, 503, 200] if expected == 200 else [status] * len(rows)
+            )
+            assert rows[0]["failure_category"] == ("credentials" if status == 403 else "upstream")
             assert not pool.active
             assert calls == (["text", "text", "compact"] if status == 503 else ["text"])
             assert [a["ordinal"] for a in rows] == list(range(1, len(calls) + 1))
@@ -213,6 +225,8 @@ async def test_stream_boundary(client: httpx.AsyncClient, monkeypatch: pytest.Mo
         assert response.status_code == 200 and not pool.active
         assert len(seen) == len(await history(response)) == (1 if after else 2)
         if after:
+            assert (await decision(response))["final_status"] == "failed"
+            assert (await history(response))[0]["failure_category"] == "protocol"
             assert "First" in response.text and "stream_error" in response.text
             assert "[DONE]" not in response.text
         else:
@@ -308,3 +322,78 @@ async def test_route_visibility_and_timers(
         expired = await c.post(c.base_url.join(CHAT), headers=headers, json=target)
         assert expired.status_code == 504 and len(await history(expired)) == 1
         assert not app.state.gateway.active
+
+
+async def decision(res: httpx.Response) -> Row:
+    async with app.state.engine.begin() as db:
+        row = await db.execute(
+            text("SELECT * FROM gateway_requests WHERE id=:rid"),
+            {"rid": res.headers["x-request-id"]},
+        )
+        return dict(row.mappings().one())
+
+
+@pytest.mark.integration
+async def test_zero_attempts(client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = client
+    auth, project, h, config = await fixture(c)
+    assert (await c.post(project + "/routes", headers=auth, json=config)).status_code == 201
+    monkeypatch.setattr(app.state.gateway, "capacity", 0)
+    cases: list[tuple[Row, int, str]] = [
+        ({"model": "route/missing"}, 404, "not_visible"),
+        ({"max_tokens": -1}, 422, "invalid_request"),
+        ({"model": "route/support"}, 503, "capacity"),
+    ]
+    for changes, status, reason in cases:
+        reply = await c.post(c.base_url.join(CHAT), headers=h, json=BODY | changes)
+        assert reply.status_code == status and not await history(reply)
+        row = await decision(reply)
+        assert (row["final_status"], row["final_reason"]) == ("rejected", reason)
+        assert "private-input" not in str(row) and h["Authorization"] not in str(row)
+        if status == 503:
+            assert row["policy_id"]
+            assert row["skipped_candidates"] == [
+                {"project_model_id": m["project_model_id"], "reason": "capacity"}
+                for m in config["candidates"]
+            ]
+
+
+@pytest.mark.integration
+async def test_latency_exploration(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = client
+    auth, project, h, config = await fixture(c)
+    config.update(strategy="latency", same_candidate_retries=0)
+    config["candidates"][1].update(tier=0, rank=2)
+    assert (await c.post(project + "/routes", headers=auth, json=config)).status_code == 201
+    url = c.base_url.join(CHAT)
+    assert (await c.post(url, headers=h, json=BODY)).status_code == 200
+    calls = []
+
+    async def provider(req: httpx.Request) -> httpx.Response:
+        name = json.loads(req.content)["model"]
+        calls.append(name)
+        if name == "compact":
+            return httpx.Response(503, text="private vendor marker")
+        return await simulator.handle(req)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(provider), base_url="https://simulator.invalid"
+    ) as local:
+        monkeypatch.setattr(app.state.gateway, "client", local)
+        target = BODY | {"model": "route/support"}
+        first = await c.post(url, headers=h, json=target)
+        second = await c.post(url, headers=h, json=target)
+        assert first.status_code == second.status_code == 200
+        assert calls == ["compact", "text", "text"]
+        attempts = await history(first)
+        assert [a["selection_reason"] for a in attempts] == ["latency_unsampled", "fallback"]
+        assert (
+            attempts[0]["upstream_status"] == 503 and attempts[0]["failure_category"] == "upstream"
+        )
+        assert attempts[1]["failure_category"] is None
+        assert "private vendor marker" not in str(attempts)
+        assert (await history(second))[0]["selection_reason"] == "latency"
+        assert (await decision(second))["skipped_candidates"][0]["reason"] == "not_needed"
+        print("Latency exploration", calls)
