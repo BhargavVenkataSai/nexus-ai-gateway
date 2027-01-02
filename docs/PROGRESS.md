@@ -4,6 +4,12 @@
 
 **Pending review on `phase-6`.** Phase 5 fixes passed [final hosted checks](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/53253065079) before the approved fast-forward to `d2a80c1` on main. All responses, prices and reports in this section use the local simulator. No paid dispatches.
 
+### Rebase onto approved Phase 5
+
+[Main CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/53254505703) passed after the merge. In `apps/backend`, `alembic heads` printed exactly `0006_metering (head)` and `alembic history` confirmed `0005_decisions -> 0006_metering`. The populated upgrade preserved three requests, including one rejection without a dispatch, and both original attempts. No prior request acquired retroactive spend.
+
+[The quota and budget regression](../apps/backend/tests/test_metering.py) verified rejected status, a skipped grant, an empty attempt list, zero pending holds and zero cost for 403 budget_exceeded, 422 quota_capacity and 429 rate_limited. The [fallback test](../apps/backend/tests/test_demo.py) retained the upstream 503 then 200, the first failure category, fallback selection and final completion reason. Total simulator cost remained USD 0.000016. The original latency and zero-attempt regressions passed as well.
+
 ### Evidence for reviewers
 
 | Test | Observed behavior |
@@ -20,7 +26,7 @@
 
 Run `python scripts/verify.py` on an isolated Compose project. [Migration 0006](../apps/backend/migrations/versions/0006_metering.py) and [worker](../apps/backend/app/usage/recover.py) use the same image as the API. The test stack rehearses downgrade, populated upgrade, readiness, two concurrent scans and explicit replay. The host subset excludes integration tests. [Management authorization](../apps/backend/tests/test_authorization.py) covers all 46 protected actions for six caller classes.
 
-In the isolated local stack the backend reported **91 passed in 127.29s** and the frontend reported **8 passed**. Host pytest passed 47 with 44 integration cases deselected. Formatting, lint, strict typing and script checks passed. Both official SDKs verified JSON, SSE and usage options over localhost. The browser rehearsal passed registration, verification, sign-in, tenant and project selection, reload, sign-out, reset and revocation. The isolated runtime printed `Recovery scan completed: 0 expired holds resolved` after the race fixtures had closed their holds. The simulator rehearsals used test-only exceptions at durable boundaries, lease expiry and fresh scans. They did not kill a host machine.
+In the isolated local stack the backend reported **93 passed in 115.80s** and the frontend reported **8 passed**. Host pytest passed 47 with 46 integration cases deselected. Formatting, lint, strict typing and script checks passed. Both official SDKs verified JSON, SSE and usage options over localhost. The browser rehearsal passed registration, verification, sign-in, tenant and project selection, reload, sign-out, reset and revocation. The isolated runtime printed `Recovery scan completed: 0 expired holds resolved` after the race fixtures had closed their holds. The simulator rehearsals used test-only exceptions at durable boundaries, lease expiry and fresh scans. They did not kill a host machine.
 
 The [shared verifier](../scripts/verify.py) ended with `Phase 6 verification passed`. A populated migration rehearsal preserved both historical attempts. The stack registered a healthy recovery worker. Both SDKs counted one POST each on 503 despite two retries being enabled. After the local HTTPS disconnect test SQL recorded 13 successful attempts, one cancelled and zero started for the scoped SDK key. Integration output included `Redis outage passed` and `PostgreSQL outage passed`. The verifier disposed of its own containers, networks and volumes. The [Phase 6 workflow](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml?query=branch%3Aphase-6) lists the exact hosted revision and results.
 
