@@ -1,8 +1,30 @@
 # Progress and evidence
 
-## Phase 5 - Simulator routing and recovery probes
+## Phase 5 fixes · Pending approval
 
-**Awaiting approval on `phase-5`.** [Phase 4 CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52957462378) passed before the fast-forward to `539df48` on main. The first Phase 5 commit is [the migration](../apps/backend/migrations/versions/0005_routing.py). The [simulator implementation](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/5f34c8f052063827df5ce571ea37b53411a28cf5) adds project policies and per-attempt admission. All model traffic used the local simulator.
+Phase 5 is already on main at `24ffe9b` following a fast-forward on December 31, 2026 at 19:55:25 IST. The current review gate is open. Only `phase-5-fixes` contains these fixes. Keep the branch unmerged and further phases on hold.
+
+The [decision migration](../apps/backend/migrations/versions/0005_decisions.py) follows 0005_routing. [Request finalization](../apps/backend/app/decisions.py) records the end result independently from [attempts](../apps/backend/app/gateway.py). [Admission](../apps/backend/app/api/inference.py) records skipped grant IDs with safe reasons. A valid key can produce a rejected request with zero attempts. Invalid credentials have no trusted tenant and produce only a safe HTTP log. Historical rows use legacy markers. Missing upstream codes stay null. A crash or database failure may leave incomplete diagnostics.
+
+### Routing checks
+
+| [Test](../apps/backend/tests/test_routing.py) | Assertions and observed results |
+| --- | --- |
+| test_zero_attempts | **PASS**. An unknown route, invalid cap and full capacity returned 404, 422 and 503. Each produced one rejected request and no attempts. Both saturated grants were recorded with reason `capacity`. |
+| test_route_attempts | **PASS**. A transient error, retry and successful fallback recorded `priority, retry, fallback` with statuses `503, 503, 200`. The final outcome was success. A terminal 403 recorded credentials as the failure category. |
+| test_stream_boundary | **PASS**. Malformed content after commitment kept HTTP 200 but recorded a failed request and a protocol failure. There was no second attempt or success marker. |
+| test_latency_exploration | **PASS**. Output was `Latency exploration ['compact', 'text', 'text']`. The unsampled candidate failed with 503, the measured peer succeeded and the next request preferred that peer. A 30-second Redis penalty allows later exploration without treating failures as latency samples. |
+
+### Verification of the fixes
+
+- Local `python scripts/verify.py` reported `83 passed in 104.01s`. The populated migration check preserved a successful JSON attempt and a cancelled stream, including their original identities and final states.
+- The host backend subset passed 46 tests with 37 integration cases deselected. Ruff formatting and lint, mypy on 45 files, script checks and the host frontend lint, eight tests, type check and build passed.
+- `git diff --check origin/main HEAD` and `python scripts/audit.py --gitleaks .local/gitleaks/gitleaks.exe` passed. The tracked source and history scans found no leaks.
+- [Implementation CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/53252630650) passed on [3337af1](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/3337af1e103466aa7439dde3c36dd0d3e0d58691) with `83 passed in 89.14s`, eight frontend tests, locked builds, browser, SDK, migration and Redis and PostgreSQL outage checks. The [branch workflow](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/workflows/foundation.yml?query=branch%3Aphase-5-fixes) records the final documentation revision.
+
+## Original Phase 5 - Simulator routing and recovery probes
+
+**Original implementation on main. Approval pending.** [Phase 4 CI](https://github.com/BhargavVenkataSai/nexus-ai-gateway/actions/runs/52957462378) passed before the fast-forward to `539df48` on main. The first Phase 5 commit is [the migration](../apps/backend/migrations/versions/0005_routing.py). The [simulator implementation](https://github.com/BhargavVenkataSai/nexus-ai-gateway/commit/5f34c8f052063827df5ce571ea37b53411a28cf5) adds project policies and per-attempt admission. All model traffic used the local simulator.
 
 ### Evidence for review
 
